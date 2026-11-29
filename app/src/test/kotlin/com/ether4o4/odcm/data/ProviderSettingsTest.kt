@@ -18,6 +18,19 @@ class ProviderSettingsTest {
         context.getSharedPreferences("odcm_settings", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
+    @Test fun bundledVoicePacePersistsAndStaysWithinSupportedRange() {
+        val settings = Settings(context)
+        assertEquals(0.97f, settings.bundledVoiceSpeed, 0f)
+        settings.bundledVoiceSpeed = 1.1f
+        assertEquals(1.1f, Settings(context).bundledVoiceSpeed, 0f)
+        settings.bundledVoiceSpeed = 2f
+        assertEquals(1.25f, settings.bundledVoiceSpeed, 0f)
+        settings.bundledVoiceSpeed = 0f
+        assertEquals(0.8f, settings.bundledVoiceSpeed, 0f)
+        settings.bundledVoiceSpeed = Float.NaN
+        assertEquals(0.97f, settings.bundledVoiceSpeed, 0f)
+    }
+
     @Test fun keepsLegacyClaudeModelWhenSwitchingProviders() {
         context.getSharedPreferences("odcm_settings", Context.MODE_PRIVATE)
             .edit().putString("model", "existing-claude-model").commit()

@@ -29,6 +29,13 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("economy", true)
         set(v) = prefs.edit().putBoolean("economy", v).apply()
 
+    var bundledVoiceSpeed: Float
+        get() = boundedVoiceSpeed(prefs.getFloat("bundled_voice_speed", DEFAULT_VOICE_SPEED))
+        set(value) = prefs.edit().putFloat("bundled_voice_speed", boundedVoiceSpeed(value)).apply()
+
+    private fun boundedVoiceSpeed(value: Float): Float =
+        if (value.isFinite()) value.coerceIn(0.8f, 1.25f) else DEFAULT_VOICE_SPEED
+
     var bundledVoice: Boolean
         get() = prefs.getBoolean("bundled_voice", true)
         set(v) = prefs.edit().putBoolean("bundled_voice", v).apply()
@@ -70,6 +77,7 @@ class Settings(context: Context) {
         blockedPackages.split(',', '\n', ' ').map { it.trim() }.filter { it.isNotEmpty() }
 
     companion object {
+        private const val DEFAULT_VOICE_SPEED = 0.97f
         const val DEFAULT_MODEL = "claude-opus-5-5"
         val EFFORTS = listOf("low", "medium", "high")
         private const val DEFAULT_BLOCKED =

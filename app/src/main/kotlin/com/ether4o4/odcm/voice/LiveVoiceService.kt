@@ -189,6 +189,7 @@ class LiveVoiceService : Service() {
         fun ownsTurn(token: String): Boolean = instance?.let { it.active && it.turn == token } == true
         fun stop() { instance?.end() }
         fun reply(token: String, text: String) { instance?.reply(token, text) }
+        fun stopReply(token: String) { instance?.takeIf { ownsTurn(token) }?.output?.stop() }
         fun taskEnded(token: String) { instance?.taskEnded(token) }
     }
 }

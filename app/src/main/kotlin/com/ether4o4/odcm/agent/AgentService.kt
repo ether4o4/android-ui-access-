@@ -7,8 +7,12 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
 import android.os.IBinder
+import android.os.SystemClock
+import android.util.Log
 import com.ether4o4.odcm.voice.LiveVoiceService
+import com.ether4o4.odcm.voice.StreamingSpeech
 import com.ether4o4.odcm.control.ControlService
 import com.ether4o4.odcm.control.Overlay
 import com.ether4o4.odcm.data.SecretStore
@@ -49,6 +53,8 @@ class AgentService : Service(), Overlay.Listener {
     private data class DeferredTask(val text: String, val target: String?, val voice: Boolean)
     private val deferredTasks = ArrayDeque<DeferredTask>()
     private var speakResponses = false
+    @Volatile private var speechDelta: ((String) -> Unit)? = null
+    private val speechHandler by lazy { Handler(mainLooper) }
     private var voiceTurn: String? = null
     private var pauseWaiter: CompletableDeferred<Unit>? = null
 
@@ -138,7 +144,16 @@ class AgentService : Service(), Overlay.Listener {
             systemPrompt = if (control != null) Prompt.system(settings.autonomy, settings.rules) else Prompt.chat(settings.rules),
             provider = provider,
             endpoint = settings.endpoint,
-            onTextDelta = { delta -> if (generation == taskGeneration) Conversation.delta(delta) },
+            onTextDelta = { delta ->
+                if (generation == taskGeneration) {
+                    Conversation.delta(delta)
+                    speechDelta?.let { receive ->
+                        speechHandler.post {
+                            if (generation == taskGeneration && speechDelta === receive) receive(delta)
+                        }
+                    }
+                }
+            },
             allowTools = control != null,
             maxOutputTokens = if (RequestRoute.deep(task)) 4096 else if (control != null) 1536 else 1024,
             onStatus = { status -> if (generation == taskGeneration) { Conversation.status(status); TaskLog.add(status) } },
@@ -235,9 +250,11 @@ class AgentService : Service(), Overlay.Listener {
         if (token != null) LiveVoiceService.taskEnded(token)
     }
 
-    private fun deliverReply(text: String) {
+    private fun deliverReply(text: String, speech: StreamingSpeech? = null) {
         Conversation.reply(text)
-        if (speakResponses) speak(text)
+        if (speakResponses) {
+            if (speech == null) speak(text) else speech.finish(text)
+        }
         TaskLog.add("Reply: $text")
         replySink?.invoke(text)
     }
@@ -245,6 +262,7 @@ class AgentService : Service(), Overlay.Listener {
     /** Chat remains available without accessibility. This path has no device-action tools. */
     private suspend fun runChat(model: TaskModel, first: String, vault: VaultRepository?) {
         Conversation.status("Thinking")
+        val taskGeneration = generation
         val completed = withTimeoutOrNull(10 * 60_000L) {
             var next = listOf(first)
             var turns = 0
@@ -259,10 +277,37 @@ class AgentService : Service(), Overlay.Listener {
                     catch (_: Exception) { Conversation.notice("Vault reference is unavailable; check the selected folder.") }
                 }
                 Conversation.beginResponse()
-                val decision = model.next()
-                pauseWaiter?.await()
-                if (decision.plainText.isBlank()) throw ModelException("The model returned no reply. Try another message or model.")
-                deliverReply(decision.plainText)
+                val started = SystemClock.elapsedRealtime()
+                var firstChunk = true
+                // Only this tool-free path can speak before the decision is validated.
+                val speech = StreamingSpeech { chunk ->
+                    if (firstChunk) {
+                        Log.d("ODCMVoice", "model_to_speech_queue_ms=${SystemClock.elapsedRealtime() - started}")
+                        firstChunk = false
+                    }
+                    speak(chunk)
+                }
+                if (speakResponses) speechDelta = { delta ->
+                    if (!speech.hasReceivedText) {
+                        Log.d("ODCMVoice", "model_to_first_delta_ms=${SystemClock.elapsedRealtime() - started}")
+                    }
+                    speech.append(delta, emit = !pausedFlag)
+                }
+                try {
+                    val decision = model.next()
+                    if (speakResponses) Log.d("ODCMVoice", "model_complete_ms=${SystemClock.elapsedRealtime() - started}")
+                    pauseWaiter?.await()
+                    if (decision.plainText.isBlank()) throw ModelException("The model returned no reply. Try another message or model.")
+                    deliverReply(decision.plainText, speech)
+                } catch (e: Exception) {
+                    if (speech.hasSpoken && generation == taskGeneration) {
+                        val token = voiceTurn
+                        if (token != null) LiveVoiceService.stopReply(token) else CompanionService.stopSpeech()
+                    }
+                    throw e
+                } finally {
+                    if (generation == taskGeneration) speechDelta = null
+                }
                 next = chatMessages.drain()
             }
             true
@@ -326,6 +371,7 @@ class AgentService : Service(), Overlay.Listener {
 
     private fun finish() {
         generation++
+        speechDelta = null
         runner?.stop()
         pendingApproval?.complete(false)
         pendingApproval = null
@@ -344,6 +390,7 @@ class AgentService : Service(), Overlay.Listener {
     }
 
     override fun onDestroy() {
+        speechDelta = null
         runner?.stop()
         ControlService.get()?.onScreenChanged = null
         learningEvents?.close()

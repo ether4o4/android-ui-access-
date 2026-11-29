@@ -6,8 +6,11 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicLong
 
 internal data class VoicePcm(val samples: FloatArray, val sampleRate: Int)
@@ -22,7 +25,7 @@ internal interface VoicePlayer {
     fun stop()
 }
 
-/** Main-thread controller; extraction, inference and blocking playback stay on one worker. */
+/** Main-thread controller with one synthesis worker and one FIFO playback worker. */
 internal class BundledVoiceOutput(
     context: Context,
     private val onIdle: () -> Unit,
@@ -30,9 +33,13 @@ internal class BundledVoiceOutput(
     private val synth: VoiceSynthesizer = KokoroVoice(context),
     private val player: VoicePlayer = PcmVoicePlayer(),
     private val worker: ExecutorService = Executors.newSingleThreadExecutor(),
+    private val playback: ExecutorService = Executors.newSingleThreadExecutor(),
 ) : SpeechOutput {
     private val handler = Handler(Looper.getMainLooper())
     private val generation = AtomicLong()
+    private val failedGeneration = AtomicLong(-1)
+    // Bound decoded audio to the playing chunk and one chunk of lookahead.
+    private val pcmSlots = Semaphore(2)
     private var closed = false
     private var pending = 0
     private var prepared = false // worker only
@@ -50,11 +57,11 @@ internal class BundledVoiceOutput(
         val token = generation.get()
         armTimeout()
         worker.execute {
-            if (generation.get() != token) return@execute
+            if (!isCurrent(token)) return@execute
             try {
                 ensurePrepared()
                 handler.post {
-                    if (!closed && generation.get() == token) {
+                    if (!closed && isCurrent(token)) {
                         if (!isBusy) handler.removeCallbacks(timeout)
                         callback()
                     }
@@ -72,29 +79,68 @@ internal class BundledVoiceOutput(
         pending++
         val token = generation.get()
         armTimeout()
+        val queuedAt = SystemClock.elapsedRealtime()
         worker.execute {
-            val current = { generation.get() == token }
+            val current = { isCurrent(token) }
             if (!current()) return@execute
             try {
                 ensurePrepared()
-                for (chunk in chunks(text)) {
+                val chunks = chunks(text)
+                for ((index, chunk) in chunks.withIndex()) {
                     if (!current()) break
-                    handler.post { if (!closed && current()) armTimeout() }
-                    val pcm = synth.generate(chunk)
-                    if (current()) player.play(pcm, current)
-                }
-                handler.post {
-                    if (!closed && current()) {
-                        pending--
-                        if (!isBusy) { handler.removeCallbacks(timeout); releaseFocus(); onIdle() }
+                    pcmSlots.acquire()
+                    var handedOff = false
+                    try {
+                        if (!current()) break
+                        val start = SystemClock.elapsedRealtime()
+                        handler.post { if (!closed && current()) armTimeout() }
+                        val pcm = synth.generate(chunk)
+                        if (!current()) break
+                        val ready = SystemClock.elapsedRealtime()
+                        Log.d("ODCMVoice", "queue_to_synthesis_ms=${start - queuedAt} synthesis_ms=${ready - start}")
+                        playback.execute {
+                            try {
+                                if (current()) {
+                                    val playing = SystemClock.elapsedRealtime()
+                                    Log.d("ODCMVoice", "queue_to_playback_ms=${playing - queuedAt} pcm_wait_ms=${playing - ready}")
+                                    player.play(pcm, current)
+                                    if (index == chunks.lastIndex) reportCompletion(token)
+                                }
+                            } catch (e: Throwable) {
+                                reportFailure(token, e)
+                            } finally {
+                                pcmSlots.release()
+                            }
+                        }
+                        handedOff = true
+                    } finally {
+                        if (!handedOff) pcmSlots.release()
                     }
                 }
             } catch (e: Throwable) { reportFailure(token, e) }
         }
     }
 
-    private fun ensurePrepared() { if (!prepared) { synth.prepare(); prepared = true } }
+    private fun reportCompletion(token: Long) {
+        handler.post {
+            if (!closed && isCurrent(token)) {
+                pending--
+                if (!isBusy) { handler.removeCallbacks(timeout); releaseFocus(); onIdle() }
+            }
+        }
+    }
+
+    private fun ensurePrepared() {
+        if (prepared) return
+        val started = SystemClock.elapsedRealtime()
+        synth.prepare()
+        prepared = true
+        Log.d("ODCMVoice", "prepare_ms=${SystemClock.elapsedRealtime() - started}")
+    }
+    private fun isCurrent(token: Long) = generation.get() == token && failedGeneration.get() != token
+
     private fun reportFailure(token: Long, error: Throwable) {
+        failedGeneration.accumulateAndGet(token, ::maxOf)
         handler.post {
             if (!closed && generation.get() == token)
                 fail("Bundled Michael voice failed (${error.javaClass.simpleName}). Try Android voice in ODCM settings.")
@@ -115,7 +161,9 @@ internal class BundledVoiceOutput(
         closed = true
         stop()
         // Never free JNI state while synthesis is still using it.
-        worker.execute { synth.close() }
+        worker.execute {
+            try { synth.close() } finally { playback.shutdown() }
+        }
         worker.shutdown()
         handler.removeCallbacksAndMessages(null)
     }

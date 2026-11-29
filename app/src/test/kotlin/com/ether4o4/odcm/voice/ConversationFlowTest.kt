@@ -83,12 +83,19 @@ class ConversationFlowTest {
     }
 
     private fun exchange(server: MockWebServer, voice: LiveVoiceService, utterance: String, answer: String): JSONObject {
-        val chunk = JSONObject().put("choices", JSONArray().put(JSONObject()
-            .put("index", 0)
-            .put("delta", JSONObject().put("role", "assistant").put("content", answer))
-            .put("finish_reason", "stop")))
+        val (firstSentence, tail) = answer.split(". ", limit = 2)
+        fun event(text: String, finishReason: String? = null): String {
+            val choice = JSONObject().put("index", 0).put("delta", JSONObject().put("content", text))
+            if (finishReason != null) choice.put("finish_reason", finishReason)
+            return "data: ${JSONObject().put("choices", JSONArray().put(choice))}\n\n"
+        }
+        // MockWebServer applies this byte limit to the incoming request body too.
+        val firstEvent = ": " + " ".repeat(16_384) + "\n" + event("$firstSentence. ")
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
-            .setBody("data: $chunk\n\ndata: [DONE]\n\n"))
+            .setBody(firstEvent + event(tail, "stop") + "data: [DONE]\n\n")
+            .throttleBody(firstEvent.toByteArray().size.toLong(), 1, TimeUnit.SECONDS))
+        val speech = shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance())
+        val previousChunks = speech.spokenTextList.size
         val previousMic = ShadowSpeechRecognizer.getLatestSpeechRecognizer()
         shadowOf(previousMic).triggerOnResults(Bundle().apply {
             putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(utterance))
@@ -103,8 +110,12 @@ class ConversationFlowTest {
         // Do not call LiveVoiceService.reply/taskEnded directly: AgentService must deliver both.
         val agent = Robolectric.buildService(AgentService::class.java, intent).create().startCommand(0, 1)
         try {
+            await("The first sentence must be spoken while the response is still streaming") {
+                speech.spokenTextList.drop(previousChunks) == listOf("$firstSentence.") &&
+                    Conversation.state.value.busy
+            }
             await("AgentService did not deliver and finish its spoken reply") {
-                shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance()).lastSpokenText == answer &&
+                speech.spokenTextList.drop(previousChunks) == listOf("$firstSentence.", tail) &&
                     !Conversation.state.value.busy
             }
             assertEquals(answer, Conversation.state.value.messages.last { it.role == "assistant" }.text)

@@ -1,6 +1,7 @@
 package com.ether4o4.odcm.voice
 
 import android.content.Context
+import com.ether4o4.odcm.data.Settings
 import com.k2fsa.sherpa.onnx.OfflineTts
 import com.k2fsa.sherpa.onnx.OfflineTtsConfig
 import com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig
@@ -9,6 +10,7 @@ import java.io.File
 
 /** The model is installed from APK assets, never downloaded at runtime. */
 internal class KokoroVoice(private val context: Context) : VoiceSynthesizer {
+    private val settings = Settings(context)
     private var engine: OfflineTts? = null
 
     override fun prepare() = synchronized(nativeLock) {
@@ -28,13 +30,13 @@ internal class KokoroVoice(private val context: Context) : VoiceSynthesizer {
                 dataDir = File(root, "espeak-ng-data").path,
                 lexicon = File(root, "lexicon-us-en.txt").path,
                 lang = "en-us",
-            ), numThreads = 2, debug = false, provider = "cpu",
+            ), numThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4), debug = false, provider = "cpu",
         )))
         check(engine!!.numSpeakers() > MICHAEL) { "Bundled voice map is incomplete" }
     }
 
     override fun generate(text: String): VoicePcm = synchronized(nativeLock) {
-        val generated = checkNotNull(engine).generate(text, sid = MICHAEL, speed = 1.0f)
+        val generated = checkNotNull(engine).generate(text, sid = MICHAEL, speed = settings.bundledVoiceSpeed)
         require(generated.sampleRate > 0 && generated.samples.isNotEmpty()) { "Empty speech" }
         require(generated.samples.all { it.isFinite() }) { "Invalid speech samples" }
         VoicePcm(generated.samples, generated.sampleRate)
