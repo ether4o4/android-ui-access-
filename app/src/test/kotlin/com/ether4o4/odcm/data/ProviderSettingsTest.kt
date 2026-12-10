@@ -1,6 +1,7 @@
 package com.ether4o4.odcm.data
 
 import android.content.Context
+import com.ether4o4.odcm.voice.BundledSpeaker
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -29,6 +30,26 @@ class ProviderSettingsTest {
         assertEquals(0.8f, settings.bundledVoiceSpeed, 0f)
         settings.bundledVoiceSpeed = Float.NaN
         assertEquals(0.97f, settings.bundledVoiceSpeed, 0f)
+    }
+
+    @Test fun missingOrUnknownSpeakerUsesHeartAndKeepsAnExistingAndroidVoiceChoice() {
+        val prefs = context.getSharedPreferences("odcm_settings", Context.MODE_PRIVATE)
+        prefs.edit().putBoolean("bundled_voice", false).apply()
+        val settings = Settings(context)
+        assertEquals(BundledSpeaker.HEART, settings.bundledSpeaker)
+        prefs.edit().putString("bundled_speaker", "retired_voice").apply()
+        assertEquals(BundledSpeaker.HEART, settings.bundledSpeaker)
+        assertFalse(settings.bundledVoice)
+    }
+
+    @Test fun allOfflineChoicesPersistAcrossEngineSwitches() {
+        val settings = Settings(context)
+        for (speaker in BundledSpeaker.entries) {
+            settings.bundledSpeaker = speaker
+            settings.bundledVoice = false
+            settings.bundledVoice = true
+            assertEquals(speaker, Settings(context).bundledSpeaker)
+        }
     }
 
     @Test fun keepsLegacyClaudeModelWhenSwitchingProviders() {

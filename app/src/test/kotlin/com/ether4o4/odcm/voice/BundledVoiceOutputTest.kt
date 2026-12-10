@@ -105,6 +105,5 @@ class BundledVoiceOutputTest {
         val chunks = BundledVoiceOutput.chunks(text)
         assertTrue(chunks.all { it.length <= 240 })
         assertEquals(text, chunks.joinToString(" "))
-        assertEquals(16, KokoroVoice.MICHAEL)
     }
 }

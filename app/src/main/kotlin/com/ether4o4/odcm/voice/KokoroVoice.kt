@@ -11,6 +11,7 @@ import java.io.File
 /** The model is installed from APK assets, never downloaded at runtime. */
 internal class KokoroVoice(private val context: Context) : VoiceSynthesizer {
     private val settings = Settings(context)
+    private val speaker = settings.bundledSpeaker
     private var engine: OfflineTts? = null
 
     override fun prepare() = synchronized(nativeLock) {
@@ -32,11 +33,11 @@ internal class KokoroVoice(private val context: Context) : VoiceSynthesizer {
                 lang = "en-us",
             ), numThreads = Runtime.getRuntime().availableProcessors().coerceIn(1, 4), debug = false, provider = "cpu",
         )))
-        check(engine!!.numSpeakers() > MICHAEL) { "Bundled voice map is incomplete" }
+        check(engine!!.numSpeakers() > speaker.speakerId) { "Missing bundled voice ${speaker.key}" }
     }
 
     override fun generate(text: String): VoicePcm = synchronized(nativeLock) {
-        val generated = checkNotNull(engine).generate(text, sid = MICHAEL, speed = settings.bundledVoiceSpeed)
+        val generated = checkNotNull(engine).generate(text, sid = speaker.speakerId, speed = settings.bundledVoiceSpeed)
         require(generated.sampleRate > 0 && generated.samples.isNotEmpty()) { "Empty speech" }
         require(generated.samples.all { it.isFinite() }) { "Invalid speech samples" }
         VoicePcm(generated.samples, generated.sampleRate)
@@ -56,7 +57,6 @@ internal class KokoroVoice(private val context: Context) : VoiceSynthesizer {
     }
 
     companion object {
-        const val MICHAEL = 16 // kokoro-multi-lang-v1_0: am_michael
         // eSpeak uses process-global state: serialize initialization, inference and release.
         private val nativeLock = Any()
     }

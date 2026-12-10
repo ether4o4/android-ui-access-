@@ -3,6 +3,7 @@ package com.ether4o4.odcm.voice
 import android.content.Intent
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
+import com.ether4o4.odcm.data.Settings
 import com.ether4o4.odcm.ui.MainActivity
 import org.junit.Assert.*
 import org.junit.Test
@@ -17,7 +18,7 @@ class BundledVoiceNativeTest {
     @Test fun bundledOutputPreparesThenDrainsSpeechBeforeReportingIdle() {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
-        assertTrue(com.ether4o4.odcm.data.Settings(context).bundledVoice)
+        assertTrue(Settings(context).bundledVoice)
         // Android 15 grants audio focus to a foreground app/service. Keep the real app visible.
         val activity = instrumentation.startActivitySync(
             Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
@@ -54,21 +55,27 @@ class BundledVoiceNativeTest {
         }
     }
 
-    @Test fun packagedMichaelSynthesizesOfflineAndReopensFromInstalledAssets() {
+    @Test fun eachSelectedSpeakerSynthesizesDistinctOfflineAudioAfterReopening() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
-        assertTrue(com.ether4o4.odcm.data.Settings(context).bundledVoice)
-        repeat(2) {
-            val voice = KokoroVoice(context)
-            try {
-                voice.prepare()
-                val pcm = voice.generate(if (it == 0) "Hello Capo. I am ready." else "Yes.")
-                assertEquals(24000, pcm.sampleRate)
-                assertTrue(pcm.samples.size > 1000)
-                assertTrue(pcm.samples.all { sample -> sample.isFinite() })
-                assertTrue(pcm.samples.any { sample -> abs(sample) > 0.01f })
-                assertTrue(pcm.samples.count { sample -> abs(sample) >= 0.99f } < pcm.samples.size / 100)
-                PcmVoicePlayer().play(pcm) { true }
-            } finally { voice.close() }
-        }
+        val settings = Settings(context)
+        val original = settings.bundledSpeaker
+        val recordings = mutableListOf<FloatArray>()
+        try {
+            for (speaker in BundledSpeaker.entries) {
+                settings.bundledSpeaker = speaker
+                val voice = KokoroVoice(context)
+                try {
+                    voice.prepare()
+                    val pcm = voice.generate("Hey, what do you want to do next?")
+                    assertEquals(24000, pcm.sampleRate)
+                    assertTrue(pcm.samples.size > 1000)
+                    assertTrue(pcm.samples.all { it.isFinite() })
+                    assertTrue(pcm.samples.any { abs(it) > 0.01f })
+                    assertTrue(pcm.samples.count { abs(it) >= 0.99f } < pcm.samples.size / 100)
+                    assertFalse("Duplicate audio for ${speaker.displayName}", recordings.any { it.contentEquals(pcm.samples) })
+                    recordings.add(pcm.samples)
+                } finally { voice.close() }
+            }
+        } finally { settings.bundledSpeaker = original }
     }
 }

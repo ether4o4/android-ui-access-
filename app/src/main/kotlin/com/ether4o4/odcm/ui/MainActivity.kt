@@ -27,6 +27,9 @@ import com.ether4o4.odcm.core.AutonomyLevel
 import com.ether4o4.odcm.data.SecretStore
 import com.ether4o4.odcm.data.Settings
 import com.ether4o4.odcm.data.ModelProvider
+import com.ether4o4.odcm.voice.BundledSpeaker
+import com.ether4o4.odcm.voice.LiveVoiceService
+import com.ether4o4.odcm.voice.VoiceOutput
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** One scrolling screen: keys, settings, and a box to type a task. Plain Views, no UI framework. */
@@ -36,7 +39,8 @@ class MainActivity : Activity() {
     private lateinit var secrets: SecretStore
     private lateinit var statusView: TextView
     private lateinit var logView: TextView
-    private var voiceTest: com.ether4o4.odcm.voice.VoiceOutput? = null
+    private var voiceTest: VoiceOutput? = null
+    private var previewButton: Button? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -218,31 +222,31 @@ class MainActivity : Activity() {
                 toast("Companion shown — mic to speak, ▾ for chat, ◢ to resize")
             }
         })
+        val speakerPicker = voiceChoiceButton("Choose voice", BundledSpeaker.entries, BundledSpeaker::displayName,
+            current = { settings.bundledSpeaker }, save = { settings.bundledSpeaker = it })
+        val paces = mapOf(0.90f to "Relaxed · 0.90×", 0.97f to "Standard · 0.97×", 1.06f to "Brisk · 1.06×")
+        val pacePicker = voiceChoiceButton("Speaking pace", paces.keys.toList(), { paces[it] ?: "${it}×" },
+            current = { settings.bundledVoiceSpeed }, save = { settings.bundledVoiceSpeed = it })
         root.addView(CheckBox(this).apply {
-            text = "Built-in male voice · Michael (offline)"
+            text = "Use built-in offline voice"
             isChecked = settings.bundledVoice
             setOnCheckedChangeListener { _, checked ->
-                voiceTest?.close(); voiceTest = null
-                com.ether4o4.odcm.voice.LiveVoiceService.stop()
-                CompanionService.stopSpeech()
                 settings.bundledVoice = checked
+                stopVoiceOutputs()
+                val visibility = if (checked) View.VISIBLE else View.GONE
+                speakerPicker.visibility = visibility
+                pacePicker.visibility = visibility
             }
         })
-        root.addView(button("Test voice · works in airplane mode") {
-            com.ether4o4.odcm.voice.LiveVoiceService.stop()
-            CompanionService.stopSpeech()
-            voiceTest?.close()
-            toast("Preparing voice… first use may take a moment")
-            voiceTest = com.ether4o4.odcm.voice.VoiceOutput(this,
-                onIdle = { voiceTest?.close(); voiceTest = null },
-                onFailure = { toast(it) })
-            voiceTest?.speak("Hey Capo. I'm ready. This voice runs right here on your phone.")
-        })
+        root.addView(speakerPicker)
+        root.addView(pacePicker)
+        previewButton = button(previewCaption()) { togglePreview() }
+        root.addView(previewButton)
         root.addView(button("Android voice settings") {
             runCatching { startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
                 .onFailure { toast("Open Android Settings → Text-to-speech output") }
         })
-        root.addView(hint("Michael is included in the app: no voice download, endpoint or voice API charge. Uncheck built-in voice to use your Android offline engine. Tap the companion mic once to start hands-free turns; tap again to stop. Speech recognition prefers on-device support; its Android fallback may use the network."))
+        root.addView(hint("Turn off the built-in voice to use your downloaded Android voice. Tap the companion mic to start or stop a conversation. Speech recognition prefers on-device support. The Android fallback may use the network."))
         root.addView(button("Hide companion") { CompanionService.stop(this) })
         root.addView(button("Choose companion image") {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
@@ -286,8 +290,61 @@ class MainActivity : Activity() {
         TaskLog.addListener(logListener)
     }
 
+    private fun <T> voiceChoiceButton(
+        label: String, choices: List<T>, display: (T) -> String, current: () -> T, save: (T) -> Unit,
+    ) = Button(this).apply {
+        isAllCaps = false
+        fun caption() = "$label · ${display(current())}"
+        text = caption()
+        visibility = if (settings.bundledVoice) View.VISIBLE else View.GONE
+        setOnClickListener {
+            android.app.AlertDialog.Builder(this@MainActivity).setTitle(label)
+                .setSingleChoiceItems(choices.map(display).toTypedArray(), choices.indexOf(current())) { dialog, index ->
+                    val choice = choices[index]
+                    if (choice != current()) {
+                        save(choice)
+                        stopVoiceOutputs()
+                        text = caption()
+                    }
+                    dialog.dismiss()
+                }.setNegativeButton("Cancel", null).show()
+        }
+    }
+
+    private fun previewCaption() = if (settings.bundledVoice) "Preview ${settings.bundledSpeaker.displayName}" else "Preview Android voice"
+
+    private fun stopPreview() {
+        val output = voiceTest
+        voiceTest = null
+        output?.close()
+        previewButton?.text = previewCaption()
+    }
+
+    private fun stopVoiceOutputs() {
+        stopPreview()
+        LiveVoiceService.stop()
+        CompanionService.stopSpeech()
+    }
+
+    private fun togglePreview() {
+        if (voiceTest != null) {
+            stopPreview()
+            return
+        }
+        LiveVoiceService.stop()
+        CompanionService.stopSpeech()
+        lateinit var output: VoiceOutput
+        output = VoiceOutput(this,
+            onIdle = { if (voiceTest === output) stopPreview() },
+            onFailure = { message -> if (voiceTest === output) { stopPreview(); toast(message) } },
+        )
+        voiceTest = output
+        previewButton?.text = "Stop preview"
+        output.speak("Hey, what do you want to do next?")
+    }
+
     override fun onPause() {
-        voiceTest?.close(); voiceTest = null
+        stopPreview()
         super.onPause()
         TaskLog.removeListener(logListener)
     }

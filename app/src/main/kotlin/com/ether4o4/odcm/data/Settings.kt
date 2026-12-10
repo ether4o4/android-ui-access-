@@ -2,6 +2,7 @@ package com.ether4o4.odcm.data
 
 import android.content.Context
 import com.ether4o4.odcm.core.AutonomyLevel
+import com.ether4o4.odcm.voice.BundledSpeaker
 
 /** Plain, non-secret settings. Read fresh at the start of every task, so edits apply right away. */
 class Settings(context: Context) {
@@ -39,6 +40,10 @@ class Settings(context: Context) {
     var bundledVoice: Boolean
         get() = prefs.getBoolean("bundled_voice", true)
         set(v) = prefs.edit().putBoolean("bundled_voice", v).apply()
+
+    var bundledSpeaker: BundledSpeaker
+        get() = BundledSpeaker.fromKey(prefs.getString("bundled_speaker", null))
+        set(v) = prefs.edit().putString("bundled_speaker", v.key).apply()
 
     var effort: String
         get() = prefs.getString(KEY_EFFORT, "low") ?: "low"

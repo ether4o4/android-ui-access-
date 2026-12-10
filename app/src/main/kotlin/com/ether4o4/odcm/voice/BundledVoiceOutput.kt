@@ -143,7 +143,7 @@ internal class BundledVoiceOutput(
         failedGeneration.accumulateAndGet(token, ::maxOf)
         handler.post {
             if (!closed && generation.get() == token)
-                fail("Bundled Michael voice failed (${error.javaClass.simpleName}). Try Android voice in ODCM settings.")
+                fail("Offline voice failed (${error.javaClass.simpleName}). Try Android voice in ODCM settings.")
         }
     }
     private fun armTimeout() { handler.removeCallbacks(timeout); handler.postDelayed(timeout, 120_000) }

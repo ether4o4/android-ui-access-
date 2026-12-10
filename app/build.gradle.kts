@@ -30,7 +30,6 @@ android {
         create("preview") {
             initWith(getByName("debug"))
             applicationIdSuffix = ".preview"
-            versionNameSuffix = "-preview"
             manifestPlaceholders["appLabel"] = "ODCM Preview"
             matchingFallbacks += listOf("debug")
         }
@@ -78,6 +77,13 @@ android {
         unitTests.all {
             it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
         }
+    }
+}
+
+androidComponents.onVariants(androidComponents.selector().withBuildType("preview")) { variant ->
+    for (output in variant.outputs) {
+        output.versionCode.set(18)
+        output.versionName.set("0.3.9-preview")
     }
 }
 

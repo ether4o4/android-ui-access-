@@ -3,23 +3,11 @@
 
 ## Download ODCM
 
-**[Download the latest ODCM APK](https://github.com/ether4o4/android-ui-access-/releases/download/android-latest/ODCM-debug.apk)**
+**[Download ODCM Conversational Voices Preview for Android](https://github.com/ether4o4/android-ui-access-/releases/download/conversational-voices-preview-0.3.9/ODCM-preview.apk)**
 
-This is the permanent Android download link. Successful builds from `main`
-replace the APK at this same address after tests and lint pass. Download this
-single APK directly; there is no need to download or unpack the three-APK
-GitHub Actions artifact.
-
-Current published app version: **0.3.6 (build 15)**. This **0.3.8 (build 17)** branch adds
-the core knowledge foundation and conversation routing fixes described below.
-
-**[Latest preview builds](https://github.com/ether4o4/android-ui-access-/actions/workflows/build.yml?query=branch%3Acodex%2Fodcm-core-knowledge)** ·
-**[Review the changes before merging (PR #9)](https://github.com/ether4o4/android-ui-access-/pull/9)**
-
-Open the latest successful preview run and download its **ODCM-preview** artifact.
-Extract the ZIP and install `ODCM-preview.apk`; this contains only the preview APK,
-so you do not need the larger three-APK artifact. Older runs may only offer **ODCM-apks**.
-Preview is the existing ODCM code with these changes, installed separately for testing.
+This APK is **ODCM Preview 0.3.9 (build 18)**. It updates the Voice Latency
+Preview in place and installs alongside the November voice build. You can also
+get the main build. [Download ODCM from main](https://github.com/ether4o4/android-ui-access-/releases/download/android-latest/ODCM-debug.apk)
 
 The avatar fills the companion panel
 at every size. Tap **▾** for conversation and typing, **▴** to hide it, and **🎤**
@@ -34,14 +22,16 @@ phone action request such as "Open Settings" enables phone tools. Mentioning an 
 or talking about a problem does not by itself request an action. Recognition pauses during replies: spoken
 interruption and simultaneous listening/playback are not implemented.
 
-Replies use bundled offline Kokoro Michael by default. An installed Android
-offline TTS engine is an alternate in settings. **Test voice** checks output
-without an agent request. Typed-only requests stay silent. **■** stops the task
+The conversational voices preview uses Heart for offline replies by default.
+Under **Companion overlay**, use **Choose voice** to select Heart, Bella, Puck
+or Michael. **Speaking pace** offers Relaxed, Standard and Brisk. Tap **Preview**
+to hear the selected voice at that pace. You can also choose
+an installed offline Android TTS engine. Typed-only requests stay silent. **■** stops the task
 and speech; closing the companion or turning the screen off ends voice.
 See [voice behavior and phone acceptance checks](docs/live-voice.md).
 
-This download installs the `com.ether4o4.odcm.debug` package. Preview and Local
-Preview are separate installations. Review artifacts can use different signing keys;
+The voice preview installs the `com.ether4o4.odcm.preview` package. The main
+download installs `com.ether4o4.odcm.debug`. Review artifacts can use different signing keys;
 if Android reports a signing conflict, preserve the installed app and its data.
 Do not uninstall it to force an update.
 
@@ -142,7 +132,7 @@ scene as a silent 19.9-second loop; a chosen custom avatar still overrides idle.
 Both scenes run entirely on Android without an API key or network requests.
 Playback stops when the screen is off or the overlay is closed. A request error
 returns to idle without stopping the sleeping scene. Talking footage is not
-integrated; voice replies use bundled Michael or the optional Android TTS engine.
+integrated; voice replies use the selected bundled voice or the optional Android TTS engine.
 See [scene provenance](art/companion/README.md).
 
 Select **AI provider**, enter its key when required, then tap **Save provider
