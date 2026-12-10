@@ -36,6 +36,42 @@ class RequestRouteTest {
         }
     }
 
+    @Test fun politeNavigationUsesTheSameLocalActionAsAnExactCommand() {
+        val catalog = AppCatalog(emptyList())
+        val commands = mapOf(
+            "Could you please go home?" to "home",
+            "Hey ODCM, go to the home screen, please!" to "home",
+            "Can you go back to the previous screen?" to "back",
+            "Please go back one screen." to "back",
+            "Go back!" to "back",
+            "Please show me my recent apps." to "recents",
+            "Show me the notifications, please." to "notifications",
+            "Could you open quick settings?" to "quick_settings",
+            "/task will you show me the quick settings?" to "quick_settings",
+        )
+        for ((request, action) in commands) {
+            assertTrue(request, RequestRoute.phone(request))
+            assertEquals(request, action to emptyMap<String, Any?>(), RequestRoute.local(request, catalog))
+        }
+    }
+
+    @Test fun navigationRequiresOneCompleteRequestAndRespectsExplicitChat() {
+        val catalog = AppCatalog(emptyList())
+        val conversational = listOf(
+            "If I said 'go home', what would happen?", "Can you go back to our conversation?",
+            "Please don't go home.", "\"Go home\"", "Could you explain how to open quick settings?",
+            "/chat could you go home?", " /CHAT\tgo home!",
+        )
+        for (request in conversational) {
+            assertFalse(request, RequestRoute.phone(request))
+            assertNull(request, RequestRoute.local(request, catalog))
+        }
+        for (request in listOf("Go home and open settings", "Go back if Gmail is open", "Show my notifications from Gmail",
+            "Can you go back?", "Let's go back", "Would you go back, please?")) {
+            assertNull(request, RequestRoute.local(request, catalog))
+        }
+    }
+
     @Test fun chatComplexOrAmbiguousRequestsNeverTriggerASingleLocalLaunch() {
         val gmail = AppCatalog.App("com.google.android.gm", "Gmail")
         val catalog = AppCatalog(listOf(gmail))

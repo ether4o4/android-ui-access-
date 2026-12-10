@@ -82,8 +82,8 @@ android {
 
 androidComponents.onVariants(androidComponents.selector().withBuildType("preview")) { variant ->
     for (output in variant.outputs) {
-        output.versionCode.set(18)
-        output.versionName.set("0.3.9-preview")
+        output.versionCode.set(19)
+        output.versionName.set("0.3.10-preview")
     }
 }
 

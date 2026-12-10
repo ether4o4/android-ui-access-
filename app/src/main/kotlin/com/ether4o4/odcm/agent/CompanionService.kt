@@ -63,8 +63,9 @@ class CompanionService : Service() {
                 Conversation.notice("Could not start the request. Open ODCM and try again."); false
             }
         }
-        o.onStop = { LiveVoiceService.stop(); speech?.stop(); AgentService.stopCurrent() }
+        o.onStop = { LiveVoiceService.stop(); speech?.stop(); AgentService.stopCurrent(this) }
         o.onPause = { AgentService.togglePause() }
+        o.onInterruptVoice = { LiveVoiceService.interruptCurrentTurn() }
         o.onMic = {
             if (LiveVoiceService.isRunning) LiveVoiceService.stop()
             else {

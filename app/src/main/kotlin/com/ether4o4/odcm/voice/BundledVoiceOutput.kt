@@ -20,8 +20,11 @@ internal interface VoiceSynthesizer {
     fun close()
 }
 internal interface VoicePlayer {
-    /** Returns only after the last sample is played, or the turn is cancelled. */
-    fun play(pcm: VoicePcm, current: () -> Boolean)
+    val headsetOutputId: Int? get() = null
+    /** Enqueue PCM on the playback worker, keeping the stream open for the next chunk. */
+    fun write(pcm: VoicePcm, current: () -> Boolean, onFirstFrame: (Long) -> Unit)
+    /** Release the stream after its last frame plays. A newer chunk may interrupt this wait. */
+    fun drain(current: () -> Boolean)
     fun stop()
 }
 
@@ -34,10 +37,12 @@ internal class BundledVoiceOutput(
     private val player: VoicePlayer = PcmVoicePlayer(),
     private val worker: ExecutorService = Executors.newSingleThreadExecutor(),
     private val playback: ExecutorService = Executors.newSingleThreadExecutor(),
+    private val onFirstFrame: (Long) -> Unit = {},
 ) : SpeechOutput {
     private val handler = Handler(Looper.getMainLooper())
     private val generation = AtomicLong()
     private val failedGeneration = AtomicLong(-1)
+    private val latestUtterance = AtomicLong()
     // Bound decoded audio to the playing chunk and one chunk of lookahead.
     private val pcmSlots = Semaphore(2)
     private var closed = false
@@ -51,6 +56,8 @@ internal class BundledVoiceOutput(
         }.build()
     private val timeout = Runnable { fail("Offline voice took too long. Tap the mic to retry, or select Android voice in ODCM settings.") }
     override val isBusy get() = pending > 0
+    override val headsetOutputId: Int?
+        get() = if (isBusy && isCurrent(generation.get())) player.headsetOutputId else null
 
     override fun prepare(callback: () -> Unit) {
         if (closed) return
@@ -77,6 +84,7 @@ internal class BundledVoiceOutput(
             if (!hasFocus) { fail("Another app is using audio. Finish that audio session, then tap the mic."); return }
         }
         pending++
+        val utterance = latestUtterance.incrementAndGet()
         val token = generation.get()
         armTimeout()
         val queuedAt = SystemClock.elapsedRealtime()
@@ -103,8 +111,15 @@ internal class BundledVoiceOutput(
                                 if (current()) {
                                     val playing = SystemClock.elapsedRealtime()
                                     Log.d("ODCMVoice", "queue_to_playback_ms=${playing - queuedAt} pcm_wait_ms=${playing - ready}")
-                                    player.play(pcm, current)
-                                    if (index == chunks.lastIndex) reportCompletion(token)
+                                    player.write(pcm, current) { elapsed ->
+                                        handler.post { if (!closed && current()) onFirstFrame(elapsed) }
+                                    }
+                                    if (current() && index == chunks.lastIndex) {
+                                        if (latestUtterance.get() == utterance) {
+                                            player.drain { current() && latestUtterance.get() == utterance }
+                                        }
+                                        reportCompletion(token)
+                                    }
                                 }
                             } catch (e: Throwable) {
                                 reportFailure(token, e)

@@ -75,6 +75,7 @@ class CompanionOverlay(private val context: Context) {
     var onStop: (() -> Unit)? = null
     var onPause: (() -> Unit)? = null
     var onMic: (() -> Unit)? = null
+    var onInterruptVoice: (() -> Boolean)? = null
 
     fun show(startMode: Mode = Mode.BOX) {
         mode = runCatching { Mode.valueOf(prefs.getString("mode", startMode.name) ?: startMode.name) }.getOrDefault(startMode)
@@ -91,7 +92,14 @@ class CompanionOverlay(private val context: Context) {
                 state == "Speaking" -> "♫"
                 else -> "…"
             }
-            contentDescription = if (state == null) "Start voice conversation" else "$state · Stop voice conversation"
+            val canInterrupt = state == "Speaking" || state == "Waiting for reply"
+            contentDescription = when {
+                state == null -> "Start voice conversation"
+                canInterrupt -> "$state · Tap to end voice, hold to interrupt and listen"
+                else -> "$state · Stop voice conversation"
+            }
+            setOnLongClickListener(if (canInterrupt) View.OnLongClickListener { onInterruptVoice?.invoke() == true } else null)
+            isLongClickable = canInterrupt
             setTextColor(if (state == null) Color.WHITE else Color.rgb(112, 219, 166))
         }
         // The voice indicator never opens the user's text drawer.

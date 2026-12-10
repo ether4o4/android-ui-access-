@@ -41,7 +41,8 @@ class BundledVoiceNativeTest {
             assertNull("Bundled preparation failed: ${failure.get()}", failure.get())
             instrumentation.runOnMainSync {
                 assertFalse(output!!.isBusy)
-                output!!.speak("I'm here, Capo. We can just talk.")
+                output!!.speak("I'm here, Capo.")
+                output!!.speak("We can just talk.")
                 assertNull("Bundled playback could not start: ${failure.get()}", failure.get())
                 assertTrue("Speech must stay busy until native playback drains", output!!.isBusy)
             }
@@ -53,6 +54,18 @@ class BundledVoiceNativeTest {
             instrumentation.runOnMainSync { output?.close(); activity.finish() }
             instrumentation.waitForIdleSync()
         }
+    }
+
+    @Test fun consecutivePcmChunksAdvanceOneAndroidPlaybackStream() {
+        val player = PcmVoicePlayer()
+        val starts = mutableListOf<Long>()
+        val pcm = VoicePcm(FloatArray(4800) { .005f }, 24000)
+        try {
+            repeat(3) { player.write(pcm, { true }, starts::add) }
+            player.drain { true }
+            assertEquals(1, starts.size)
+            assertNull(player.headsetOutputId)
+        } finally { player.stop() }
     }
 
     @Test fun eachSelectedSpeakerSynthesizesDistinctOfflineAudioAfterReopening() {

@@ -71,8 +71,14 @@ class AgentService : Service(), Overlay.Listener {
         if (intent?.action == ACTION_STOP) { onStop(); return START_NOT_STICKY }
         if (task.isNullOrEmpty()) { finish(); return START_NOT_STICKY }
         val liveTurn = intent.getStringExtra(EXTRA_VOICE_TURN)
-        if (liveTurn != null && !LiveVoiceService.ownsTurn(liveTurn)) {
-            if (job?.isCompleted != false) stopSelf()
+        val revision = stopRevision(this)
+        if (intent.getLongExtra(EXTRA_STOP_REVISION, 0L) != revision ||
+            (liveTurn != null && !LiveVoiceService.ownsTurn(liveTurn))) {
+            if (job?.isCompleted != false) {
+                // Android still requires promotion for a queued startForegroundService request.
+                startForeground(NOTIF_ID, notification("Request stopped"))
+                stopSelfResult(startId)
+            }
             return START_NOT_STICKY
         }
 
@@ -184,6 +190,7 @@ class AgentService : Service(), Overlay.Listener {
                 knowledge = ScreenKnowledge(this),
                 callbacks = object : TaskRunner.Callbacks {
                     override fun status(text: String) {
+                        if (generation != taskGeneration) return
                         if (text.startsWith("Done")) outcome = "completed"
                         if (text.startsWith("Stopped:")) outcome = "limit reached"
                         if (text == "Thinking…") Conversation.beginResponse()
@@ -196,14 +203,20 @@ class AgentService : Service(), Overlay.Listener {
                         })
                         overlay?.status(text); notify(text); TaskLog.add(text)
                     }
-                    override fun reply(text: String) { deliverReply(text) }
-                    override fun narration(text: String) { Conversation.reply(text) }
+                    override fun reply(text: String) { if (generation == taskGeneration) deliverReply(text) }
+                    override fun narration(text: String) { if (generation == taskGeneration) Conversation.reply(text) }
                     override suspend fun requestApproval(reason: String): Boolean {
+                        if (generation != taskGeneration) return false
                         val d = CompletableDeferred<Boolean>()
                         pendingApproval = d
                         overlay?.askApproval(reason)
                         try { return withTimeoutOrNull(90_000) { d.await() } ?: false }
-                        finally { if (pendingApproval === d) pendingApproval = null; overlay?.clearApproval() }
+                        finally {
+                            if (generation == taskGeneration && pendingApproval === d) {
+                                pendingApproval = null
+                                overlay?.clearApproval()
+                            }
+                        }
                     }
                 },
             )
@@ -219,9 +232,11 @@ class AgentService : Service(), Overlay.Listener {
                 throw e
             } catch (e: Exception) {
                 outcome = "failed"
-                val message = (e as? ModelException)?.message ?: "The request could not be completed. Check the activity log."
-                Conversation.notice(message)
-                if (speakResponses) speak(message)
+                if (generation == taskGeneration) {
+                    val message = (e as? ModelException)?.message ?: "The request could not be completed. Check the activity log."
+                    Conversation.notice(message)
+                    if (speakResponses) speak(message)
+                }
                 TaskLog.add("Error: ${e.message ?: e.javaClass.simpleName}")
             } finally {
                 vault?.close()
@@ -233,15 +248,7 @@ class AgentService : Service(), Overlay.Listener {
                     runCatching { File(filesDir, "usage.jsonl").appendText(JSONObject().put("time", System.currentTimeMillis()).put("summary", usageSummary).toString() + "\n") }
                 }
                 TaskLog.add("Task ended.")
-                if (generation == taskGeneration) {
-                    val pending = deferredTasks.toList()
-                    deferredTasks.clear()
-                    finish()
-                    // Start on the next main-loop turn, after this task has released its model and vault.
-                    if (pending.isNotEmpty()) android.os.Handler(mainLooper).post {
-                        pending.forEach { (text, target, voice) -> start(this@AgentService, text, target, voice) }
-                    }
-                }
+                if (generation == taskGeneration) finishAndDispatchQueuedTasks()
             }
         }
     }
@@ -304,7 +311,7 @@ class AgentService : Service(), Overlay.Listener {
                     if (speakResponses) Log.d("ODCMVoice", "model_complete_ms=${SystemClock.elapsedRealtime() - started}")
                     pauseWaiter?.await()
                     if (decision.plainText.isBlank()) throw ModelException("The model returned no reply. Try another message or model.")
-                    deliverReply(decision.plainText, speech)
+                    if (generation == taskGeneration) deliverReply(decision.plainText, speech)
                 } catch (e: Exception) {
                     if (speech.hasSpoken && generation == taskGeneration) {
                         val token = voiceTurn
@@ -318,7 +325,7 @@ class AgentService : Service(), Overlay.Listener {
             }
             true
         }
-        if (completed == null) deliverReply("I couldn't finish this reply within the time limit. Please try again.")
+        if (completed == null && generation == taskGeneration) deliverReply("I couldn't finish this reply within the time limit. Please try again.")
     }
 
     /** User-started observation session. Never opens apps, taps controls or calls a model. */
@@ -360,7 +367,28 @@ class AgentService : Service(), Overlay.Listener {
         }
     }
 
-    override fun onStop() { LiveVoiceService.stop(); CompanionService.stopSpeech(); deferredTasks.clear(); Conversation.notice("Stopped."); runner?.stop(); finish() }
+    override fun onStop() = stopCurrent(this)
+
+    private fun stopActiveTask() {
+        deferredTasks.clear()
+        finish()
+        LiveVoiceService.stop()
+        CompanionService.stopSpeech()
+        Conversation.notice("Stopped.")
+    }
+
+    private fun finishAndDispatchQueuedTasks() {
+        val pending = deferredTasks.toList()
+        deferredTasks.clear()
+        val revision = stopRevision(this)
+        finish()
+        if (pending.isEmpty()) return
+        Handler(mainLooper).post {
+            if (stopRevision(this) == revision) {
+                pending.forEach { (text, target, voice) -> start(this, text, target, voice) }
+            }
+        }
+    }
 
     override fun onPauseToggle() {
         val r = runner
@@ -371,7 +399,7 @@ class AgentService : Service(), Overlay.Listener {
         ControlService.get()?.overlay?.paused(pausedFlag)
     }
 
-    override fun onApproval(approved: Boolean) { pendingApproval?.complete(approved); pendingApproval = null }
+    override fun onApproval(approved: Boolean) { pendingApproval?.complete(approved) }
 
     private var pausedFlag = false
 
@@ -396,14 +424,19 @@ class AgentService : Service(), Overlay.Listener {
     }
 
     override fun onDestroy() {
+        generation++
         speechDelta = null
         runner?.stop()
-        ControlService.get()?.onScreenChanged = null
         learningEvents?.close()
-        ControlService.get()?.overlay?.hide()
         scope.cancel()
         voiceTaskEnded()
-        if (instance === this) { instance = null; Conversation.finish() }
+        if (instance === this) {
+            instance = null
+            ControlService.get()?.onScreenChanged = null
+            ControlService.get()?.overlay?.listener = null
+            ControlService.get()?.overlay?.hide()
+            Conversation.finish()
+        }
         super.onDestroy()
     }
 
@@ -435,7 +468,24 @@ class AgentService : Service(), Overlay.Listener {
 
     companion object {
         @Volatile private var instance: AgentService? = null
-        fun stopCurrent() { instance?.onStop() }
+        private const val EXTRA_STOP_REVISION = "stop_revision"
+        private const val DISPATCH_PREFS = "agent_dispatch"
+
+        private fun stopRevision(context: Context): Long =
+            context.getSharedPreferences(DISPATCH_PREFS, Context.MODE_PRIVATE).getLong(EXTRA_STOP_REVISION, 0L)
+
+        fun stopCurrent(context: Context) {
+            // Android can retain queued foreground starts across process death. Persist Stop before returning.
+            val prefs = context.getSharedPreferences(DISPATCH_PREFS, Context.MODE_PRIVATE)
+            if (!prefs.edit().putLong(EXTRA_STOP_REVISION, stopRevision(context) + 1).commit()) {
+                Log.w("ODCMAgent", "Could not persist Stop across process restart.")
+            }
+            instance?.stopActiveTask()
+        }
+
+        fun cancelVoiceTurn(token: String) {
+            instance?.takeIf { it.voiceTurn == token }?.finishAndDispatchQueuedTasks()
+        }
         fun togglePause() { instance?.onPauseToggle() }
         const val EXTRA_TASK = "task"
         const val EXTRA_REPLY_KEY = "reply_key"
@@ -453,11 +503,13 @@ class AgentService : Service(), Overlay.Listener {
                 .putExtra(EXTRA_REPLY_KEY, replyKey)
                 .putExtra(EXTRA_SPEAK_REPLY, speakReply)
                 .putExtra(EXTRA_VOICE_TURN, voiceTurn)
+                .putExtra(EXTRA_STOP_REVISION, stopRevision(context))
             context.startForegroundService(intent)
         }
         fun learn(context: Context) {
             context.startForegroundService(Intent(context, AgentService::class.java)
-                .putExtra(EXTRA_TASK, "Learn visited screens").putExtra(EXTRA_LEARN, true))
+                .putExtra(EXTRA_TASK, "Learn visited screens").putExtra(EXTRA_LEARN, true)
+                .putExtra(EXTRA_STOP_REVISION, stopRevision(context)))
         }
     }
 }

@@ -35,8 +35,15 @@ class BundledVoiceOutputTest {
     }
     private class Player : VoicePlayer {
         var plays = 0
+        var drains = 0
         var duringPlay: (() -> Unit)? = null
-        override fun play(pcm: VoicePcm, current: () -> Boolean) { if (current()) { plays++; duringPlay?.invoke() } }
+        var duringDrain: ((() -> Boolean) -> Unit)? = null
+        override fun write(pcm: VoicePcm, current: () -> Boolean, onFirstFrame: (Long) -> Unit) { if (current()) { plays++; duringPlay?.invoke() } }
+        override fun drain(current: () -> Boolean) {
+            assertTrue(current())
+            drains++
+            duringDrain?.invoke(current)
+        }
         override fun stop() = Unit
     }
     @Test fun busyPersistsUntilPlaybackReturnsAndAllQueuedRepliesFinish() {
@@ -56,12 +63,37 @@ class BundledVoiceOutputTest {
             output.speak("One."); output.speak("Two.")
             assertEquals(0, synth.calls)
             worker.runNext(); playback.runNext(); shadowOf(Looper.getMainLooper()).idle()
-            assertTrue(output.isBusy); assertEquals(0, idle)
+            assertTrue(output.isBusy); assertEquals(0, idle); assertEquals(0, player.drains)
             playback.runNext(); shadowOf(Looper.getMainLooper()).idle()
-            assertFalse(output.isBusy); assertEquals(1, idle); assertEquals(2, player.plays)
+            assertFalse(output.isBusy); assertEquals(1, idle); assertEquals(2, player.plays); assertEquals(1, player.drains)
         } finally { output.close(); worker.runNext() }
         assertTrue(synth.released)
     }
+    @Test fun newSpeechCanInterruptFinalDrainWithoutGoingIdleBetweenClauses() {
+        val worker = QueueWorker()
+        val playback = QueueWorker()
+        val player = Player()
+        var idle = 0
+        val output = BundledVoiceOutput(RuntimeEnvironment.getApplication(), { idle++ }, { fail(it) },
+            Synth(), player, worker, playback)
+        try {
+            player.duringDrain = { current ->
+                output.speak("And here is the rest.")
+                assertFalse(current())
+                player.duringDrain = null
+            }
+            output.speak("First phrase.")
+            worker.runNext(); playback.runNext()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(output.isBusy)
+            assertEquals(0, idle)
+            worker.runNext(); playback.runNext()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(2, player.plays)
+            assertEquals(1, idle)
+        } finally { output.close(); worker.runNext() }
+    }
+
     @Test fun stopInvalidatesQueuedPreparationAndSpeechAndLateCompletion() {
         val worker = QueueWorker(); val playback = QueueWorker(); val synth = Synth(); val player = Player(); var callbacks = 0
         val output = BundledVoiceOutput(RuntimeEnvironment.getApplication(), { callbacks++ }, { fail(it) }, synth, player, worker, playback)

@@ -4,15 +4,16 @@ import com.ether4o4.odcm.core.AppCatalog
 
 /** Conversation is the default. Only clear device requests get phone tools. */
 internal object RequestRoute {
+    private val chatPrefix = Regex("^/chat\\s", RegexOption.IGNORE_CASE)
     fun text(raw: String) = raw.replaceFirst(Regex("^/(chat|task|deep)\\s+", RegexOption.IGNORE_CASE), "").trim()
     fun deep(raw: String) = raw.startsWith("/deep ", true)
     fun phone(raw: String): Boolean {
         val request = raw.trim()
-        if (request.startsWith("/chat ", true)) return false
+        if (chatPrefix.containsMatchIn(request)) return false
         if (request.startsWith("/task ", true)) return true
         val t = commandText(request)
         if (conversationalAction.containsMatchIn(t)) return false
-        if (t.matches(Regex("(?:home|back|recents)[.!?]*"))) return true
+        if (navigation(t, request) != null) return true
         return deviceAction.containsMatchIn(t) || screenQuestion.containsMatchIn(t)
     }
 
@@ -20,7 +21,7 @@ internal object RequestRoute {
         var t = text(raw).lowercase().replace('\u2019', '\'').replace(Regex("\\s+"), " ")
         // Strip request wrappers, not arbitrary words from the middle of a conversation.
         repeat(3) { t = requestPrefix.replaceFirst(t, "") }
-        return t
+        return t.trimEnd('.', '!', '?').trimEnd()
     }
 
     private val requestPrefix = Regex("^(?:hey odcm[, ]+|odcm[, ]+|please[, ]+|(?:can|could|would|will) you (?:please )?|i (?:want|need) you to |i'd like you to |let's )")
@@ -48,21 +49,33 @@ internal object RequestRoute {
     )
     private val launchCommand = Regex("^(?:open(?: up)?|launch) (.+)$")
 
+    private val openPanel = Regex("""(?:open |show(?: me)? (?:(?:my|the) )?)(recent apps|notifications|quick settings)""")
+    private val directBack = Regex("""(?:go\s+)?back(?:,?\s+please)?[.!?]*""", RegexOption.IGNORE_CASE)
+
+    private fun navigation(command: String, request: String): String? {
+        // Require the full request to describe one navigation action.
+        val action = command.removeSuffix(" please").trimEnd(',').trimEnd()
+        return when (action) {
+            "go home", "home", "go to home screen", "go to the home screen" -> "home"
+            // "Can you go back?" may refer to the conversation. Short forms must be direct.
+            "go back", "back" -> if (directBack.matches(text(request))) "back" else null
+            "go back one screen", "go back to the previous screen" -> "back"
+            "recents" -> "recents"
+            else -> when (openPanel.matchEntire(action)?.groupValues?.get(1)) {
+                "recent apps" -> "recents"
+                "notifications" -> "notifications"
+                "quick settings" -> "quick_settings"
+                else -> null
+            }
+        }
+    }
+
     fun local(raw: String, catalog: AppCatalog): Pair<String, Map<String, Any?>>? {
         val request = raw.trim()
-        if (request.startsWith("/chat ", true)) return null
-        val t = text(request).lowercase().trimEnd('.', '!').trim()
-        val name = when (t) {
-            "go home", "home", "go to home screen" -> "home"
-            "go back", "back" -> "back"
-            "open recent apps", "show recent apps", "recents" -> "recents"
-            "open notifications", "show notifications" -> "notifications"
-            "open quick settings", "show quick settings" -> "quick_settings"
-            else -> null
-        }
-        if (name != null) return name to emptyMap()
-        val command = commandText(request).trimEnd('.', '!', '?')
+        if (chatPrefix.containsMatchIn(request)) return null
+        val command = commandText(request)
         if (conversationalAction.containsMatchIn(command)) return null
+        navigation(command, request)?.let { return it to emptyMap() }
         val target = launchCommand.matchEntire(command)?.groupValues?.get(1) ?: return null
         val exact = catalog.apps.filter { it.packageName.equals(target, true) || it.label.equals(target, true) }
         val app = if (exact.isNotEmpty()) exact.singleOrNull() else {

@@ -5,6 +5,7 @@ import android.app.*
 import android.content.*
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.*
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
@@ -14,6 +15,7 @@ import androidx.core.content.ContextCompat
 import com.ether4o4.odcm.agent.AgentService
 import com.ether4o4.odcm.agent.CompanionService
 import com.ether4o4.odcm.agent.Conversation
+import com.ether4o4.odcm.data.Settings
 import java.util.UUID
 
 /** A user-started conversation, with a microphone FGS and no recognition activity covering chat. */
@@ -23,9 +25,14 @@ class LiveVoiceService : Service() {
     private var capture: VoiceInputSession? = null
     private var output: VoiceOutput? = null
     private var active = false
+    private var sessionId: String? = null
     private var awaitingTask = false
     private var turn: String? = null
     private var transcriptAt: Long? = null
+    private var endpointForTurn: Long? = null
+    private var replyQueued = false
+    private var bundled = false
+    private var interruption: HeadsetInterruptionListener? = null
     private var emptyAttempts = 0
     private var registered = false
     private var state = "Starting voice"
@@ -40,11 +47,21 @@ class LiveVoiceService : Service() {
     @Suppress("DEPRECATION")
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val ack = intent?.getParcelableExtra(EXTRA_READY) as? ResultReceiver
-        if (intent?.action == ACTION_STOP || intent == null) { end(); return START_NOT_STICKY }
+        if (intent == null) { end(); return START_NOT_STICKY }
+        if (intent.action == ACTION_STOP) {
+            if (!active || intent.data?.schemeSpecificPart == sessionId) end()
+            return START_NOT_STICKY
+        }
+        if (intent.action == ACTION_INTERRUPT) {
+            interrupt(intent.data?.schemeSpecificPart)
+            if (!active) stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (active) { ack?.send(Activity.RESULT_OK, null); return START_NOT_STICKY }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             ack?.send(Activity.RESULT_CANCELED, null); end("Enable ODCM microphone permission to use voice."); return START_NOT_STICKY
         }
+        sessionId = UUID.randomUUID().toString()
         try {
             startForeground(NOTIFICATION, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         } catch (_: Exception) {
@@ -57,7 +74,11 @@ class LiveVoiceService : Service() {
         registered = true
         if (!getSystemService(PowerManager::class.java).isInteractive) { end(); return START_NOT_STICKY }
         update("Starting voice")
-        output = VoiceOutput(this, onIdle = { maybeListen() }, onFailure = { end(it) })
+        bundled = Settings(this).bundledVoice
+        output = VoiceOutput(this, onIdle = {
+            stopInterruptionListener()
+            maybeListen()
+        }, onFailure = { end(it) }, onFirstFrame = ::firstFrame)
         listen()
         // Both outputs queue speech issued during preparation. Warm the voice while the mic is live.
         output?.prepare {}
@@ -89,6 +110,8 @@ class LiveVoiceService : Service() {
                     emptyAttempts = 0
                     awaitingTask = true
                     transcriptAt = SystemClock.elapsedRealtime()
+                    endpointForTurn = endpointAt
+                    replyQueued = false
                     val token = UUID.randomUUID().toString(); turn = token
                     update("Waiting for reply")
                     handler.postDelayed(taskTimeout, TASK_WATCHDOG_MS)
@@ -147,13 +170,52 @@ class LiveVoiceService : Service() {
         runCatching { old?.cancel(); old?.destroy() }
     }
     private fun reply(token: String, text: String) {
-        if (!active || turn != token) return
-        transcriptAt?.let {
-            android.util.Log.d("ODCMVoice", "final_transcript_to_first_reply_ms=${SystemClock.elapsedRealtime() - it}")
-            transcriptAt = null
+        if (!active || turn != token || text.isBlank()) return
+        if (!replyQueued) {
+            transcriptAt?.let { Log.d("ODCMVoice", "final_transcript_to_first_reply_ms=${SystemClock.elapsedRealtime() - it}") }
+            replyQueued = true
         }
         if (state != "Speaking") update("Speaking")
         output?.speak(text)
+        if (bundled && active && turn == token && output?.isBusy == true) {
+            val listener = interruption ?: HeadsetInterruptionListener(this,
+                headsetOutputId = { output?.headsetOutputId },
+                onInterrupt = { interrupt(token) },
+            ).also { interruption = it }
+            listener.watch(text)
+        }
+    }
+
+    private fun firstFrame(at: Long) {
+        val final = transcriptAt ?: return
+        if (!active || turn == null || !replyQueued || at < final) return
+        Log.d("ODCMVoice", "final_transcript_to_first_playback_frame_ms=${at - final}")
+        endpointForTurn?.let { Log.d("ODCMVoice", "recognizer_end_to_first_playback_frame_ms=${at - it}") }
+        transcriptAt = null
+        endpointForTurn = null
+    }
+
+    private fun stopInterruptionListener() {
+        interruption?.stop()
+        interruption = null
+    }
+
+    private fun interrupt(expectedTurn: String?): Boolean {
+        val token = turn ?: return false
+        if (!active || expectedTurn != token) return false
+        val requestedAt = SystemClock.elapsedRealtime()
+        // Revoke ownership first. Stopping the agent or the audio can synchronously call back.
+        turn = null
+        transcriptAt = null
+        endpointForTurn = null
+        awaitingTask = false
+        handler.removeCallbacks(taskTimeout)
+        output?.stop()
+        Log.d("ODCMVoice", "interrupt_to_output_stop_ms=${SystemClock.elapsedRealtime() - requestedAt}")
+        stopInterruptionListener()
+        AgentService.cancelVoiceTurn(token)
+        maybeListen()
+        return true
     }
     private fun taskEnded(token: String) {
         if (!active || turn != token) return
@@ -164,6 +226,8 @@ class LiveVoiceService : Service() {
     private fun maybeListen() {
         if (active && !awaitingTask && output?.isBusy == false) {
             turn = null
+            transcriptAt = null
+            endpointForTurn = null
             update("Waiting for speech")
             handler.removeCallbacks(resume)
             handler.postDelayed(resume, AFTER_PLAYBACK_MS)
@@ -176,12 +240,17 @@ class LiveVoiceService : Service() {
     }
     private fun end(message: String? = null) {
         active = false; awaitingTask = false; turn = null
+        sessionId = null
         transcriptAt = null
+        endpointForTurn = null
         handler.removeCallbacksAndMessages(null)
+        stopInterruptionListener()
         releaseCapture(); output?.close(); output = null
         if (registered) { unregisterReceiver(screenReceiver); registered = false }
-        if (instance === this) instance = null
-        CompanionService.voiceState(null)
+        if (instance === this) {
+            instance = null
+            CompanionService.voiceState(null)
+        }
         if (message != null) {
             Conversation.notice(message)
             android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show()
@@ -194,14 +263,24 @@ class LiveVoiceService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         if (manager.getNotificationChannel(CHANNEL) == null)
             manager.createNotificationChannel(NotificationChannel(CHANNEL, "ODCM voice conversation", NotificationManager.IMPORTANCE_LOW))
-        val stop = PendingIntent.getService(this, 44, Intent(this, LiveVoiceService::class.java).setAction(ACTION_STOP), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return Notification.Builder(this, CHANNEL).setContentTitle("ODCM voice conversation")
+        val stopIntent = Intent(this, LiveVoiceService::class.java).setAction(ACTION_STOP)
+            .setData(Uri.fromParts("odcm-session", checkNotNull(sessionId), null))
+        val stop = PendingIntent.getService(this, 44, stopIntent, PendingIntent.FLAG_IMMUTABLE)
+        val builder = Notification.Builder(this, CHANNEL).setContentTitle("ODCM voice conversation")
             .setContentText("$state · tap Stop to end conversation").setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setOngoing(true).setOnlyAlertOnce(true).addAction(Notification.Action.Builder(null, "Stop voice", stop).build()).build()
+            .setOngoing(true).setOnlyAlertOnce(true)
+        turn?.let { token ->
+            val action = Intent(this, LiveVoiceService::class.java).setAction(ACTION_INTERRUPT)
+                .setData(Uri.fromParts("odcm-turn", token, null))
+            val interrupt = PendingIntent.getService(this, 45, action, PendingIntent.FLAG_IMMUTABLE)
+            builder.addAction(Notification.Action.Builder(null, "Interrupt and listen", interrupt).build())
+        }
+        return builder.addAction(Notification.Action.Builder(null, "Stop voice", stop).build()).build()
     }
     companion object {
         const val EXTRA_READY = "voice_ready"
         const val ACTION_STOP = "com.ether4o4.odcm.STOP_VOICE"
+        internal const val ACTION_INTERRUPT = "com.ether4o4.odcm.INTERRUPT_VOICE_TURN"
         private const val CHANNEL = "odcm_live_voice"
         private const val NOTIFICATION = 44
         private const val ENDPOINT_SILENCE_MS = 700L
@@ -214,8 +293,11 @@ class LiveVoiceService : Service() {
         val isRunning: Boolean get() = instance?.active == true
         fun ownsTurn(token: String): Boolean = instance?.let { it.active && it.turn == token } == true
         fun stop() { instance?.end() }
+        fun interruptCurrentTurn(): Boolean = instance?.let { it.interrupt(it.turn) } == true
         fun reply(token: String, text: String) { instance?.reply(token, text) }
-        fun stopReply(token: String) { instance?.takeIf { ownsTurn(token) }?.output?.stop() }
+        fun stopReply(token: String) {
+            instance?.takeIf { ownsTurn(token) }?.let { it.stopInterruptionListener(); it.output?.stop() }
+        }
         fun taskEnded(token: String) { instance?.taskEnded(token) }
     }
 }

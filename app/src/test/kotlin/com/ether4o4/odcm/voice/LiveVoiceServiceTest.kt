@@ -1,6 +1,7 @@
 package com.ether4o4.odcm.voice
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
@@ -43,6 +44,76 @@ class LiveVoiceServiceTest {
         main.idle()
     }
     @After fun cleanup() { LiveVoiceService.stop(); Conversation.finish() }
+
+    @Test fun interruptDropsTheOwnedReplyAndResumesWithoutDispatchingAnotherCommand() {
+        val controller = start()
+        try {
+            val first = ShadowSpeechRecognizer.getLatestSpeechRecognizer()
+            shadowOf(first).triggerOnResults(result("Tell me a story"))
+            main.idle()
+            val service = controller.get()
+            val old = shadowOf(service).nextStartedService.getStringExtra(AgentService.EXTRA_VOICE_TURN)!!
+            LiveVoiceService.reply(old, "Once upon a time.")
+            assertTrue(LiveVoiceService.interruptCurrentTurn())
+            assertFalse(LiveVoiceService.interruptCurrentTurn())
+            assertFalse(LiveVoiceService.ownsTurn(old))
+            LiveVoiceService.reply(old, "Stale speech")
+            LiveVoiceService.taskEnded(old)
+            main.idleFor(Duration.ofMillis(151))
+            val next = ShadowSpeechRecognizer.getLatestSpeechRecognizer()
+            assertNotSame(first, next)
+            assertTrue(LiveVoiceService.isRunning)
+            assertNull(shadowOf(service).nextStartedService)
+            shadowOf(next).triggerOnResults(result("Let's try something else"))
+            main.idle()
+            val replacement = shadowOf(service).nextStartedService
+            assertEquals("Let's try something else", replacement.getStringExtra(AgentService.EXTRA_TASK))
+            assertNotEquals(old, replacement.getStringExtra(AgentService.EXTRA_VOICE_TURN))
+            assertNotEquals("Stale speech", shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance()).lastSpokenText)
+        } finally { controller.destroy() }
+    }
+
+    @Test fun oldInterruptNotificationCannotStopTheNextTurn() {
+        val controller = start()
+        try {
+            val service = controller.get()
+            val manager = service.getSystemService(NotificationManager::class.java)
+            shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer()).triggerOnResults(result("First message"))
+            main.idle()
+            val first = shadowOf(service).nextStartedService.getStringExtra(AgentService.EXTRA_VOICE_TURN)!!
+            val action = shadowOf(manager).allNotifications.single { it.actions.any { action -> action.title == "Interrupt and listen" } }
+                .actions.single { it.title == "Interrupt and listen" }
+            val intent = shadowOf(action.actionIntent).savedIntent
+            assertEquals(first, intent.data?.schemeSpecificPart)
+            service.onStartCommand(intent, 0, 2)
+            main.idleFor(Duration.ofMillis(151))
+            shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer()).triggerOnResults(result("Second message"))
+            main.idle()
+            val second = shadowOf(service).nextStartedService.getStringExtra(AgentService.EXTRA_VOICE_TURN)!!
+            service.onStartCommand(intent, 0, 3)
+            assertTrue(LiveVoiceService.ownsTurn(second))
+            assertNull(shadowOf(service).nextStartedService)
+        } finally { controller.destroy() }
+    }
+
+    @Test fun oldStopNotificationCannotEndAReplacementSession() {
+        fun stopIntent(service: LiveVoiceService): Intent {
+            val manager = service.getSystemService(NotificationManager::class.java)
+            val action = shadowOf(manager).allNotifications.flatMap { it.actions.orEmpty().toList() }
+                .single { it.title == "Stop voice" }
+            return shadowOf(action.actionIntent).savedIntent
+        }
+        val first = start()
+        val oldStop = stopIntent(first.get())
+        first.destroy()
+        val next = start()
+        try {
+            next.get().onStartCommand(oldStop, 0, 2)
+            assertTrue(LiveVoiceService.isRunning)
+            next.get().onStartCommand(stopIntent(next.get()), 0, 3)
+            assertFalse(LiveVoiceService.isRunning)
+        } finally { next.destroy() }
+    }
 
     @Test fun openGmailWithDisconnectedPhoneControlSpeaksSetupAndFinishesTheTurn() {
         val voice = start()

@@ -5,8 +5,9 @@
 
 **[Download ODCM Conversational Voices Preview for Android](https://github.com/ether4o4/android-ui-access-/releases/download/conversational-voices-preview-0.3.9/ODCM-preview.apk)**
 
-This APK is **ODCM Preview 0.3.9 (build 18)**. It updates the Voice Latency
-Preview in place and installs alongside the November voice build. You can also
+The linked 0.3.9 APK is the Conversational Voices Preview. This branch builds
+**ODCM Preview 0.3.10 (build 19)** with the same preview package. It updates
+the prior preview in place and installs alongside the November voice build. You can also
 get the main build. [Download ODCM from main](https://github.com/ether4o4/android-ui-access-/releases/download/android-latest/ODCM-debug.apk)
 
 The avatar fills the companion panel
@@ -19,8 +20,10 @@ Recognition prefers the on-device engine; its fallback may use the network.
 Only the final transcript is submitted. After the task and spoken reply finish,
 listening resumes automatically. Ordinary speech stays in conversation; a clear
 phone action request such as "Open Settings" enables phone tools. Mentioning an app
-or talking about a problem does not by itself request an action. Recognition pauses during replies: spoken
-interruption and simultaneous listening/playback are not implemented.
+or talking about a problem does not by itself request an action. Hold the mic or use
+**Interrupt and listen** in the notification to interrupt the current voice turn.
+With bundled voice, wired or USB headset playback and Android 12+ on-device recognition,
+you can also say “wait” or “Hey ODCM, stop”. Give the new request when the mic shows Listening.
 
 The conversational voices preview uses Heart for offline replies by default.
 Under **Companion overlay**, use **Choose voice** to select Heart, Bella, Puck
@@ -41,7 +44,7 @@ ODCM now includes a compact operating guide in both ordinary chat and phone-task
 requests. It preserves the current goal, retrieves relevant Obsidian knowledge,
 checks learned workflows against the live screen, keeps files organized, and
 distinguishes attempted work from verified results. A guide does not grant new
-tools: voice interruption, shell execution and browser workers remain separate work.
+tools. Shell execution and browser workers remain separate work.
 
 An optional `ODCM/` folder in the selected vault separates core routing, personal
 preferences, projects, knowledge, workflows, app maps, sessions and original sources.

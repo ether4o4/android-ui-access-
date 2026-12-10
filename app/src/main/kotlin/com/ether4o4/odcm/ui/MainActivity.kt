@@ -246,7 +246,7 @@ class MainActivity : Activity() {
             runCatching { startActivity(Intent("com.android.settings.TTS_SETTINGS")) }
                 .onFailure { toast("Open Android Settings → Text-to-speech output") }
         })
-        root.addView(hint("Turn off the built-in voice to use your downloaded Android voice. Tap the companion mic to start or stop a conversation. Speech recognition prefers on-device support. The Android fallback may use the network."))
+        root.addView(hint("Tap the companion mic to start or end voice. Hold it during a reply to interrupt and speak again. With a wired or USB headset, the built-in voice can also listen for ‘Hey ODCM, stop’ on Android 12 or later with on-device recognition. Turn off the built-in voice to use your downloaded Android voice. Android’s fallback recognizer may use the network."))
         root.addView(button("Hide companion") { CompanionService.stop(this) })
         root.addView(button("Choose companion image") {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)

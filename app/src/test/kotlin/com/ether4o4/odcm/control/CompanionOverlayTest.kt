@@ -210,8 +210,17 @@ class CompanionOverlayTest {
                 assertEquals(saved, listOf(lp.x, lp.y, lp.width, lp.height))
                 var micTaps = 0
                 overlay.onMic = { micTaps++ }
-                views(panel).single { it.contentDescription == "Start voice conversation" }.performClick()
+                val mic = views(panel).single { it.contentDescription == "Start voice conversation" }
+                mic.performClick()
                 assertEquals(1, micTaps)
+                var interrupts = 0
+                overlay.onInterruptVoice = { interrupts++; true }
+                overlay.setVoiceState("Speaking")
+                assertTrue(mic.performLongClick())
+                assertEquals(1, interrupts)
+                assertEquals(1, micTaps)
+                overlay.setVoiceState("Listening on device")
+                assertFalse(mic.isLongClickable)
             } finally { overlay.close() }
         }
     }

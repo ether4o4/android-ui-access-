@@ -6,6 +6,7 @@ import com.ether4o4.odcm.data.Settings
 
 internal interface SpeechOutput {
     val isBusy: Boolean
+    val headsetOutputId: Int? get() = null
     fun prepare(callback: () -> Unit)
     fun speak(text: String)
     fun stop()
@@ -17,8 +18,9 @@ internal class VoiceOutput(
     context: Context,
     onIdle: () -> Unit = {},
     onFailure: (String) -> Unit = { Conversation.notice(it) },
+    onFirstFrame: (Long) -> Unit = {},
 ) : SpeechOutput by if (Settings(context).bundledVoice) {
-    BundledVoiceOutput(context.applicationContext, onIdle, onFailure)
+    BundledVoiceOutput(context.applicationContext, onIdle, onFailure, onFirstFrame = onFirstFrame)
 } else {
     SystemVoiceOutput(context.applicationContext, onIdle, onFailure)
 }
