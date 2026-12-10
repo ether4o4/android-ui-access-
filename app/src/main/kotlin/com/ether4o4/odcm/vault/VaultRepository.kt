@@ -8,30 +8,52 @@ import java.io.File
 import java.io.FilterInputStream
 import java.io.InputStream
 import java.security.MessageDigest
+import java.util.concurrent.locks.ReentrantLock
 import java.util.zip.ZipInputStream
 
 class VaultRepository(private val context: Context) : java.io.Closeable {
     private val tree = Settings(context).vaultUri
     private val index = VaultIndex(context)
-    private var referenceRefreshedAt: Long? = null
     private val documents: VaultDocuments get() {
         require(tree.isNotBlank()) { "Choose your Obsidian vault in ODCM first." }
         require(Settings(context).vaultUri == tree) { "Vault selection changed; start again." }
         return VaultDocuments(context.contentResolver, Uri.parse(tree))
     }
-    fun refresh(force: Boolean = false, progress: (Int, Int) -> Unit = { _, _ -> }): VaultStats {
-        val docs = documents
+    fun refresh(force: Boolean = false, progress: (Int, Int) -> Unit = { _, _ -> }): VaultStats =
+        withRefreshLock { refresh(documents, force, progress) }
+
+    private fun refresh(docs: VaultDocuments, force: Boolean, progress: (Int, Int) -> Unit): VaultStats {
+        // A failed or cancelled refresh may have partly rebuilt the index. Retry it on the next turn.
+        recentTree = null
         val files = docs.list()
-        return index.refresh(tree, files, force, progress, VaultExtractor(context, docs)::extract).also {
-            referenceRefreshedAt = SystemClock.elapsedRealtime()
+        val stats = index.refresh(tree, files, force, progress, VaultExtractor(context, docs)::extract)
+        if (stats.errors == 0) {
+            recentTree = tree
+            refreshedAt = SystemClock.elapsedRealtime()
         }
+        return stats
     }
-    /** Follow-up searches reuse the index briefly; explicit UI refreshes are never throttled. */
-    fun refreshForReference() {
-        require(Settings(context).vaultUri == tree) { "Vault selection changed; start again." }
-        val last = referenceRefreshedAt
-        if (last == null || SystemClock.elapsedRealtime() - last >= 60_000) refresh()
-        else index.requireTree(tree)
+
+    /** Share the short refresh window across tasks. Each lookup still searches the selected index. */
+    fun refreshForReference() = withRefreshLock {
+        val docs = documents
+        if (recentTree == tree && SystemClock.elapsedRealtime() - refreshedAt in 0L until 60_000L) {
+            try {
+                // Check the provider even on cache hits so revocation or removal takes effect.
+                docs.requireReadableRoot()
+                if (index.containsTree(tree)) return@withRefreshLock
+            } catch (error: Exception) {
+                recentTree = null
+                throw error
+            }
+        }
+        refresh(docs, false) { _, _ -> }
+        Unit
+    }
+
+    private inline fun <T> withRefreshLock(block: () -> T): T {
+        refreshLock.lockInterruptibly()
+        try { return block() } finally { refreshLock.unlock() }
     }
     fun referenceContext(query: String): String {
         index.requireTree(tree)
@@ -107,4 +129,10 @@ class VaultRepository(private val context: Context) : java.io.Closeable {
         } finally { copy.delete() }
     }
     override fun close() = index.close()
+
+    private companion object {
+        val refreshLock = ReentrantLock()
+        var recentTree: String? = null
+        var refreshedAt = 0L
+    }
 }

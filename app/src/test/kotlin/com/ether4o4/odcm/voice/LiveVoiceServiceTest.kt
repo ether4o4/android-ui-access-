@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.os.Bundle
 import android.os.Looper
+import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
@@ -43,12 +44,36 @@ class LiveVoiceServiceTest {
     }
     @After fun cleanup() { LiveVoiceService.stop(); Conversation.finish() }
 
+    @Test fun openGmailWithDisconnectedPhoneControlSpeaksSetupAndFinishesTheTurn() {
+        val voice = start()
+        try {
+            val mic = ShadowSpeechRecognizer.getLatestSpeechRecognizer()
+            shadowOf(mic).triggerOnResults(result("Open Gmail"))
+            main.idle()
+            val request = shadowOf(voice.get()).nextStartedService
+            val agent = Robolectric.buildService(AgentService::class.java, request).create().startCommand(0, 1)
+            try {
+                main.idle()
+                val reply = Conversation.state.value.messages.last()
+                assertEquals("assistant", reply.role)
+                assertTrue(reply.text.contains("Open Accessibility settings"))
+                assertEquals(reply.text, shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance()).lastSpokenText)
+                assertFalse(Conversation.state.value.busy)
+                main.idleFor(Duration.ofMillis(500))
+                assertNotSame(mic, ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+            } finally { agent.destroy() }
+        } finally { voice.destroy() }
+    }
+
     @Test fun finalSpeechSendsOnceThenNextTurnWaitsForBothTaskAndPlayback() {
         val controller = start()
         try {
             val service = controller.get()
             val first = ShadowSpeechRecognizer.getLatestSpeechRecognizer()
             val mic = shadowOf(first)
+            val intent = mic.lastRecognizerIntent
+            assertEquals(700L, intent.getLongExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, -1))
+            assertFalse(intent.getBooleanExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
             mic.triggerOnPartialResults(result("Hello")); main.idle()
             assertNull(shadowOf(service).nextStartedService)
             mic.triggerOnResults(result("Hello Capo")); main.idle()
@@ -64,7 +89,9 @@ class LiveVoiceServiceTest {
             main.idleFor(Duration.ofSeconds(1))
             assertSame(first, ShadowSpeechRecognizer.getLatestSpeechRecognizer())
             LiveVoiceService.taskEnded(token)
-            main.idleFor(Duration.ofMillis(500))
+            main.idleFor(Duration.ofMillis(149))
+            assertSame(first, ShadowSpeechRecognizer.getLatestSpeechRecognizer())
+            main.idleFor(Duration.ofMillis(1))
             assertNotSame(first, ShadowSpeechRecognizer.getLatestSpeechRecognizer())
             assertFalse(shadowOf(ShadowSpeechRecognizer.getLatestSpeechRecognizer()).isDestroyed)
             assertEquals("Hello back", shadowOf(ShadowTextToSpeech.getLastTextToSpeechInstance()).lastSpokenText)

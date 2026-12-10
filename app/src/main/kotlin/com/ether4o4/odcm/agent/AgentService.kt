@@ -111,15 +111,22 @@ class AgentService : Service(), Overlay.Listener {
         speakResponses = speakReply && replyTarget == null
         val recent = Conversation.context(task)
         Conversation.user(task)
-        val control = ControlService.get().takeIf { RequestRoute.phone(task) }
-        Conversation.begin(if (control != null) "Working" else "Thinking")
-        TaskLog.add("${if (control != null) "Task" else "Conversation"}: $task")
+        val phoneTask = RequestRoute.phone(task)
+        val control = if (phoneTask) ControlService.get() else null
+        replySink = { text -> Replies.send(this, replyTarget, text) }
+        Conversation.begin(if (phoneTask) "Working" else "Thinking")
+        TaskLog.add("${if (phoneTask) "Task" else "Conversation"}: $task")
+        if (phoneTask && control == null) {
+            deliverReply("Phone control needs Accessibility. In ODCM, tap Open Accessibility settings, enable ODCM, then try again when Accessibility shows ON.")
+            finish()
+            return
+        }
         val settings = Settings(this)
         val local = control?.let { RequestRoute.local(task, AppLauncher(this).catalog()) }
         val selectedModel = if (settings.economy && !RequestRoute.deep(task) && settings.provider == com.ether4o4.odcm.data.ModelProvider.GEMINI && settings.model == "gemini-4-hydrogen")
             "gemini-2.5-flash-lite" else if (RequestRoute.deep(task) && settings.provider == com.ether4o4.odcm.data.ModelProvider.GEMINI) "gemini-4-hydrogen" else settings.model
         val provider = settings.provider
-        val apiKey = SecretStore(this).get(provider.keyName)
+        val apiKey = if (local == null) SecretStore(this).get(provider.keyName) else ""
         if (local == null && provider.requiresKey && apiKey.isEmpty()) {
             val message = "Add your ${provider.label} API key in ODCM provider settings first."
             TaskLog.add("Can't start: $message")
@@ -135,7 +142,6 @@ class AgentService : Service(), Overlay.Listener {
         overlay?.show()
         pausedFlag = false
         chatMessages = TaskMessages()
-        replySink = { text -> Replies.send(this, replyTarget, text) }
         val taskGeneration = ++generation
         val model: TaskModel = if (local != null) LocalTaskModel(local) else try { ModelClient(
             apiKey = apiKey,

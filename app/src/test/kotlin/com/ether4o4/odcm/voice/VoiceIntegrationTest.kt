@@ -9,6 +9,8 @@ import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.Voice
 import com.ether4o4.odcm.agent.AgentService
+import com.ether4o4.odcm.agent.Conversation
+import com.ether4o4.odcm.data.Settings
 import com.ether4o4.odcm.ui.VoiceActivity
 import org.junit.Assert.*
 import org.junit.Test
@@ -66,7 +68,25 @@ class VoiceIntegrationTest {
         output.close()
     }
 
-    @Test fun initializationTimeoutReportsFailureAndNeverStartsListening() {
+    @Test fun microphoneStartsBeforeVoiceIsReadyAndClosesIfPreparationFails() {
+        val app = RuntimeEnvironment.getApplication()
+        Settings(app).bundledVoice = false
+        Conversation.finish()
+        shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO)
+        ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
+        val service = Robolectric.buildService(LiveVoiceService::class.java).create().startCommand(0, 1)
+        try {
+            val recognizer = ShadowSpeechRecognizer.getLatestSpeechRecognizer()
+            assertNotNull("Start capture without waiting for the TTS initialization callback", recognizer)
+            val tts = ShadowTextToSpeech.getLastTextToSpeechInstance()
+            shadowOf(tts).onInitListener.onInit(TextToSpeech.ERROR)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(shadowOf(recognizer).isDestroyed)
+            assertFalse(LiveVoiceService.isRunning)
+        } finally { service.destroy() }
+    }
+
+    @Test fun initializationTimeoutReportsFailureAndSuppressesReadyCallback() {
         var ready = false
         var error = ""
         val output = SystemVoiceOutput(RuntimeEnvironment.getApplication(), onFailure = { error = it })

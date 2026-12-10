@@ -61,11 +61,11 @@ class ConversationFlowTest {
                 shadowOf(tts).onInitListener.onInit(TextToSpeech.SUCCESS)
                 main.idle()
 
-                val first = exchange(server, voice.get(), "I had a rough day", "I'm here. What made it rough?")
+                val first = exchange(server, voice.get(), "I had a rough day", "I'm here.", "What made it rough?")
                 assertConversationRequest(first, "I had a rough day")
 
                 val followUp = "It's mostly the stress from my app project."
-                val second = exchange(server, voice.get(), followUp, "That sounds draining. Want to talk about it?")
+                val second = exchange(server, voice.get(), followUp, "If you want to talk it through,", "I'm here to listen.")
                 assertConversationRequest(second, followUp)
                 val context = second.getJSONArray("messages").toString()
                 assertTrue("The follow-up must include the user's previous turn", context.contains("I had a rough day"))
@@ -82,15 +82,15 @@ class ConversationFlowTest {
         }
     }
 
-    private fun exchange(server: MockWebServer, voice: LiveVoiceService, utterance: String, answer: String): JSONObject {
-        val (firstSentence, tail) = answer.split(". ", limit = 2)
+    private fun exchange(server: MockWebServer, voice: LiveVoiceService, utterance: String, firstPhrase: String, tail: String): JSONObject {
+        val answer = "$firstPhrase $tail"
         fun event(text: String, finishReason: String? = null): String {
             val choice = JSONObject().put("index", 0).put("delta", JSONObject().put("content", text))
             if (finishReason != null) choice.put("finish_reason", finishReason)
             return "data: ${JSONObject().put("choices", JSONArray().put(choice))}\n\n"
         }
         // MockWebServer applies this byte limit to the incoming request body too.
-        val firstEvent = ": " + " ".repeat(16_384) + "\n" + event("$firstSentence. ")
+        val firstEvent = ": " + " ".repeat(16_384) + "\n" + event("$firstPhrase ")
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
             .setBody(firstEvent + event(tail, "stop") + "data: [DONE]\n\n")
             .throttleBody(firstEvent.toByteArray().size.toLong(), 1, TimeUnit.SECONDS))
@@ -110,12 +110,12 @@ class ConversationFlowTest {
         // Do not call LiveVoiceService.reply/taskEnded directly: AgentService must deliver both.
         val agent = Robolectric.buildService(AgentService::class.java, intent).create().startCommand(0, 1)
         try {
-            await("The first sentence must be spoken while the response is still streaming") {
-                speech.spokenTextList.drop(previousChunks) == listOf("$firstSentence.") &&
+            await("The opening phrase must be spoken while the response is still streaming") {
+                speech.spokenTextList.drop(previousChunks) == listOf(firstPhrase) &&
                     Conversation.state.value.busy
             }
             await("AgentService did not deliver and finish its spoken reply") {
-                speech.spokenTextList.drop(previousChunks) == listOf("$firstSentence.", tail) &&
+                speech.spokenTextList.drop(previousChunks) == listOf(firstPhrase, tail) &&
                     !Conversation.state.value.busy
             }
             assertEquals(answer, Conversation.state.value.messages.last { it.role == "assistant" }.text)

@@ -15,10 +15,17 @@ class VaultDocuments(private val resolver: ContentResolver, val tree: Uri) {
     private fun uri(id: String) = DocumentsContract.buildDocumentUriUsingTree(tree, id)
     private fun directory(id: String) = writeDirectories.getOrPut(id) { children(id, "").associateBy { it.path }.toMutableMap() }
 
+    fun requireReadableRoot() {
+        val readable = resolver.query(uri(rootId), arrayOf(Document.COLUMN_DOCUMENT_ID), null, null, null)
+            ?.use { it.moveToFirst() && it.getString(0) == rootId }
+        check(readable == true) { "The selected vault is unavailable. Choose it again." }
+    }
+
     fun list(): List<VaultFile> {
         val result = mutableListOf<VaultFile>()
         val seen = HashSet<String>()
         fun walk(id: String, prefix: String, depth: Int) {
+            if (Thread.currentThread().isInterrupted) throw InterruptedException()
             require(depth <= 64) { "Vault folders exceed 64 levels." }
             if (!seen.add(id)) return
             for (entry in children(id, prefix)) {

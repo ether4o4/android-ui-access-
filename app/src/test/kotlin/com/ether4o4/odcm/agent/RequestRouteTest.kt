@@ -1,5 +1,6 @@
 package com.ether4o4.odcm.agent
 
+import com.ether4o4.odcm.core.AppCatalog
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -20,6 +21,31 @@ class RequestRouteTest {
             "/chat open Notes", "  /chat go home", "/deep think about my idea",
         )
         for (message in messages) assertFalse("Must stay conversational: $message", RequestRoute.phone(message))
+    }
+
+    @Test fun spokenGmailRequestsResolveToTheInstalledPackageLocally() {
+        val gmail = AppCatalog.App("com.google.android.gm", "Gmail")
+        val catalog = AppCatalog(listOf(gmail))
+        val requests = listOf(
+            "Open Gmail.", "Can you open Gmail?", "Hey ODCM, could you please launch G mail?",
+            "Please, open up the Gmail app for me.", "Open my Gmail on my phone, please!",
+        )
+        for (request in requests) {
+            assertTrue(request, RequestRoute.phone(request))
+            assertEquals(request, "open_app" to mapOf("name" to gmail.packageName), RequestRoute.local(request, catalog))
+        }
+    }
+
+    @Test fun chatComplexOrAmbiguousRequestsNeverTriggerASingleLocalLaunch() {
+        val gmail = AppCatalog.App("com.google.android.gm", "Gmail")
+        val catalog = AppCatalog(listOf(gmail))
+        val requests = listOf(
+            "How do I open Gmail?", "Please don't open Gmail", "  /chat open Gmail",
+            "Open Gmail and delete my drafts", "Can you open G?", "Tell me about Gmail.",
+        )
+        for (request in requests) assertNull(request, RequestRoute.local(request, catalog))
+        val ambiguous = AppCatalog(listOf(gmail, AppCatalog.App("example.clone", "Gmail")))
+        assertNull(RequestRoute.local("Please open G mail", ambiguous))
     }
 
     @Test fun clearPhoneRequestsStillGetToolsWithoutAClassifierCall() {

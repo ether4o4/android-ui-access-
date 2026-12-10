@@ -10,15 +10,20 @@ internal object RequestRoute {
         val request = raw.trim()
         if (request.startsWith("/chat ", true)) return false
         if (request.startsWith("/task ", true)) return true
-        var t = text(request).lowercase().replace('\u2019', '\'').replace(Regex("\\s+"), " ")
-        // Strip request wrappers, not arbitrary words from the middle of a conversation.
-        repeat(3) { t = requestPrefix.replaceFirst(t, "") }
+        val t = commandText(request)
         if (conversationalAction.containsMatchIn(t)) return false
         if (t.matches(Regex("(?:home|back|recents)[.!?]*"))) return true
         return deviceAction.containsMatchIn(t) || screenQuestion.containsMatchIn(t)
     }
 
-    private val requestPrefix = Regex("^(?:hey odcm[, ]+|odcm[, ]+|please |(?:can|could|would|will) you (?:please )?|i (?:want|need) you to |i'd like you to |let's )")
+    private fun commandText(raw: String): String {
+        var t = text(raw).lowercase().replace('\u2019', '\'').replace(Regex("\\s+"), " ")
+        // Strip request wrappers, not arbitrary words from the middle of a conversation.
+        repeat(3) { t = requestPrefix.replaceFirst(t, "") }
+        return t
+    }
+
+    private val requestPrefix = Regex("^(?:hey odcm[, ]+|odcm[, ]+|please[, ]+|(?:can|could|would|will) you (?:please )?|i (?:want|need) you to |i'd like you to |let's )")
     private val conversationalAction = Regex("^(?:open up (?:to|about|a little|a bit)\\b|call me\\b|go back to (?:what (?:you|i)|our conversation|that (?:point|idea))\\b)")
     // Questions about apps, feelings, plans, hypothetical/negated commands and unknown phrases
     // stay in chat. /task is the explicit override when a less common request needs tools.
@@ -41,9 +46,12 @@ internal object RequestRoute {
         "^(?:tell me )?(?:(?:what is|what's|what do you see|what can you see) (?:currently )?on (?:my|the|this) screen\\b" +
             "|(?:which|what) app (?:is this|am i (?:in|using))\\b)"
     )
+    private val launchCommand = Regex("^(?:open(?: up)?|launch) (.+)$")
+
     fun local(raw: String, catalog: AppCatalog): Pair<String, Map<String, Any?>>? {
-        if (raw.startsWith("/chat ", true)) return null
-        val t = text(raw).lowercase().trimEnd('.', '!').trim()
+        val request = raw.trim()
+        if (request.startsWith("/chat ", true)) return null
+        val t = text(request).lowercase().trimEnd('.', '!').trim()
         val name = when (t) {
             "go home", "home", "go to home screen" -> "home"
             "go back", "back" -> "back"
@@ -53,8 +61,18 @@ internal object RequestRoute {
             else -> null
         }
         if (name != null) return name to emptyMap()
-        val requested = Regex("^(?:open|launch) ([^\\n]+)$").matchEntire(t)?.groupValues?.get(1) ?: return null
-        val app = catalog.apps.singleOrNull { it.packageName.equals(requested, true) || it.label.equals(requested, true) } ?: return null
+        val command = commandText(request).trimEnd('.', '!', '?')
+        if (conversationalAction.containsMatchIn(command)) return null
+        val target = launchCommand.matchEntire(command)?.groupValues?.get(1) ?: return null
+        val exact = catalog.apps.filter { it.packageName.equals(target, true) || it.label.equals(target, true) }
+        val app = if (exact.isNotEmpty()) exact.singleOrNull() else {
+            val spokenName = target.removeSuffix(" please").trimEnd(',').removeSuffix(" for me")
+                .removeSuffix(" on my phone").removePrefix("the ").removePrefix("my ").removeSuffix(" app")
+            // Speech recognizers may insert spaces in a brand name (e.g. "G mail").
+            // Compare the entire label and require a unique match.
+            val label = spokenName.replace(" ", "")
+            catalog.apps.singleOrNull { it.label.replace(" ", "").equals(label, true) }
+        } ?: return null
         return "open_app" to mapOf("name" to app.packageName)
     }
 }

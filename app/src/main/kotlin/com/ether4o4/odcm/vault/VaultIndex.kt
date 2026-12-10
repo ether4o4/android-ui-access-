@@ -155,9 +155,13 @@ class VaultIndex(context: Context) : SQLiteOpenHelper(context, "vault-reference.
             out + if (hasMore) "\n[More text: read_vault at offset ${offset + out.length}]" else "\n[End of file]"
     }
 
-    fun requireTree(tree: String) = synchronized(LOCK) {
+    internal fun containsTree(tree: String): Boolean = synchronized(LOCK) {
         val actual = readableDatabase.rawQuery("SELECT value FROM meta WHERE key='tree'", null).use { if (it.moveToFirst()) it.getString(0) else "" }
-        require(actual == tree) { "Vault selection changed; refresh the index before searching." }
+        actual == tree
+    }
+
+    fun requireTree(tree: String) {
+        require(containsTree(tree)) { "Vault selection changed; refresh the index before searching." }
     }
 
     fun problems(): List<String> = synchronized(LOCK) {

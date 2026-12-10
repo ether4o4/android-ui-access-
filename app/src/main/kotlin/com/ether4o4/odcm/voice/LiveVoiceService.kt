@@ -9,6 +9,7 @@ import android.os.*
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import androidx.core.content.ContextCompat
 import com.ether4o4.odcm.agent.AgentService
 import com.ether4o4.odcm.agent.CompanionService
@@ -24,6 +25,7 @@ class LiveVoiceService : Service() {
     private var active = false
     private var awaitingTask = false
     private var turn: String? = null
+    private var transcriptAt: Long? = null
     private var emptyAttempts = 0
     private var registered = false
     private var state = "Starting voice"
@@ -56,7 +58,9 @@ class LiveVoiceService : Service() {
         if (!getSystemService(PowerManager::class.java).isInteractive) { end(); return START_NOT_STICKY }
         update("Starting voice")
         output = VoiceOutput(this, onIdle = { maybeListen() }, onFailure = { end(it) })
-        output?.prepare { if (active) listen() }
+        listen()
+        // Both outputs queue speech issued during preparation. Warm the voice while the mic is live.
+        output?.prepare {}
         return START_NOT_STICKY
     }
 
@@ -73,14 +77,18 @@ class LiveVoiceService : Service() {
         capture = attempt
         try {
             recognizer = if (local) SpeechRecognizer.createOnDeviceSpeechRecognizer(this) else SpeechRecognizer.createSpeechRecognizer(this)
+            val listeningAt = SystemClock.elapsedRealtime()
+            var endpointAt: Long? = null
             recognizer!!.setRecognitionListener(object : RecognitionListener {
                 override fun onResults(results: Bundle?) {
                     if (!active || capture !== attempt) return
+                    endpointAt?.let { Log.d("ODCMVoice", "endpoint_to_final_ms=${SystemClock.elapsedRealtime() - it}") }
                     val text = attempt.complete(results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION))
                     releaseCapture()
                     if (text == null) { retrySilence(); return }
                     emptyAttempts = 0
                     awaitingTask = true
+                    transcriptAt = SystemClock.elapsedRealtime()
                     val token = UUID.randomUUID().toString(); turn = token
                     update("Waiting for reply")
                     handler.postDelayed(taskTimeout, TASK_WATCHDOG_MS)
@@ -98,8 +106,16 @@ class LiveVoiceService : Service() {
                         else -> "Speech recognition stopped ($error). Tap the mic to reconnect."
                     })
                 }
-                override fun onReadyForSpeech(params: Bundle?) { if (capture === attempt) update(if (local) "Listening on device" else "Listening with Android") }
-                override fun onEndOfSpeech() { if (capture === attempt) update("Processing speech") }
+                override fun onReadyForSpeech(params: Bundle?) {
+                    if (capture !== attempt) return
+                    Log.d("ODCMVoice", "recognizer_ready_ms=${SystemClock.elapsedRealtime() - listeningAt}")
+                    update(if (local) "Listening on device" else "Listening with Android")
+                }
+                override fun onEndOfSpeech() {
+                    if (capture !== attempt) return
+                    endpointAt = SystemClock.elapsedRealtime()
+                    update("Processing speech")
+                }
                 override fun onBeginningOfSpeech() = Unit
                 override fun onRmsChanged(rmsdB: Float) = Unit
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
@@ -111,6 +127,8 @@ class LiveVoiceService : Service() {
             recognizer!!.startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 .putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                // A hint for engines supporting endpoint tuning. Only final results dispatch a turn.
+                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, ENDPOINT_SILENCE_MS)
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1))
             handler.postDelayed(captureTimeout, 45_000)
@@ -130,7 +148,11 @@ class LiveVoiceService : Service() {
     }
     private fun reply(token: String, text: String) {
         if (!active || turn != token) return
-        update("Speaking")
+        transcriptAt?.let {
+            android.util.Log.d("ODCMVoice", "final_transcript_to_first_reply_ms=${SystemClock.elapsedRealtime() - it}")
+            transcriptAt = null
+        }
+        if (state != "Speaking") update("Speaking")
         output?.speak(text)
     }
     private fun taskEnded(token: String) {
@@ -144,7 +166,7 @@ class LiveVoiceService : Service() {
             turn = null
             update("Waiting for speech")
             handler.removeCallbacks(resume)
-            handler.postDelayed(resume, 450)
+            handler.postDelayed(resume, AFTER_PLAYBACK_MS)
         }
     }
     private fun update(value: String) {
@@ -154,6 +176,7 @@ class LiveVoiceService : Service() {
     }
     private fun end(message: String? = null) {
         active = false; awaitingTask = false; turn = null
+        transcriptAt = null
         handler.removeCallbacksAndMessages(null)
         releaseCapture(); output?.close(); output = null
         if (registered) { unregisterReceiver(screenReceiver); registered = false }
@@ -181,6 +204,9 @@ class LiveVoiceService : Service() {
         const val ACTION_STOP = "com.ether4o4.odcm.STOP_VOICE"
         private const val CHANNEL = "odcm_live_voice"
         private const val NOTIFICATION = 44
+        private const val ENDPOINT_SILENCE_MS = 700L
+        // The output has drained; allow a short speaker tail before capturing the next turn.
+        private const val AFTER_PLAYBACK_MS = 150L
         // AgentService allows ten minutes. Its timeout explanation must reach the still-owned
         // voice turn before this independent watchdog ends an unresponsive service handoff.
         private const val TASK_WATCHDOG_MS = 11 * 60_000L
